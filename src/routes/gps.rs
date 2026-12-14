@@ -1,5 +1,6 @@
 //! GPS and recorded routes (routes/gps.ts).
 
+use super::auth::Admin;
 use super::{Shared, answer, data};
 use crate::server::Server;
 use axum::extract::{Path, State};
@@ -51,19 +52,23 @@ fn remember(server: &Server, key: &str, value: Value) {
     }
 }
 
-async fn stop_record(State(server): Shared) -> Json<Value> {
+async fn stop_record(State(server): Shared, _: Admin) -> Json<Value> {
     server.gps.stop_record();
     remember(&server, "recordRoute", Value::Bool(false));
     answer("success", "txt.gps.disable_recording")
 }
 
-async fn start_record(State(server): Shared) -> Json<Value> {
+async fn start_record(State(server): Shared, _: Admin) -> Json<Value> {
     server.gps.start_record();
     remember(&server, "recordRoute", Value::Bool(true));
     answer("success", "txt.gps.enable_recording")
 }
 
-async fn route_new(State(server): Shared, Json(body): Json<Map<String, Value>>) -> Json<Value> {
+async fn route_new(
+    State(server): Shared,
+    _: Admin,
+    Json(body): Json<Map<String, Value>>,
+) -> Json<Value> {
     let name = body.get("name").and_then(Value::as_str).unwrap_or_default();
     if name.chars().count() <= 4 {
         return answer("error", "txt.gps.error.invalid_route_name");
@@ -84,7 +89,11 @@ async fn route_list(State(server): Shared) -> Json<Value> {
     }
 }
 
-async fn sample(State(server): Shared, Json(body): Json<Map<String, Value>>) -> Json<Value> {
+async fn sample(
+    State(server): Shared,
+    _: Admin,
+    Json(body): Json<Map<String, Value>>,
+) -> Json<Value> {
     let seconds = match body.get("time") {
         Some(Value::Number(n)) => n.as_u64(),
         Some(Value::String(s)) => s.trim().parse().ok(),
@@ -98,13 +107,13 @@ async fn sample(State(server): Shared, Json(body): Json<Map<String, Value>>) -> 
     answer("info", "txt.gps.sample_time_updated")
 }
 
-async fn start(State(server): Shared) -> Json<Value> {
+async fn start(State(server): Shared, _: Admin) -> Json<Value> {
     server.gps.start();
     remember(&server, "gpsServiceRun", Value::Bool(true));
     answer("success", "txt.gps.started")
 }
 
-async fn stop(State(server): Shared) -> Json<Value> {
+async fn stop(State(server): Shared, _: Admin) -> Json<Value> {
     server.gps.stop();
     remember(&server, "gpsServiceRun", Value::Bool(false));
     answer("success", "txt.gps.stopped")

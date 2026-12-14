@@ -11,7 +11,7 @@ Data folder: `%APPDATA%\Maptorium` on Windows, `~/.config/Maptorium` on Linux
 
 | File | What |
 |---|---|
-| `server.json` | sections of the old `config.ts`: `service` (host, port), `db` (ReadOnly, OpenTime), `network.request` (userAgent, timeout); plus `paths` (ui, maps, storage) |
+| `server.json` | sections of the old `config.ts`: `service` (host, port, threads per download job), `db` (ReadOnly, OpenTime), `network.request` (userAgent, timeout); plus `paths` (ui, maps, storage) |
 | `settings.json` | the web UI's settings (`/core/default`) |
 | `maps/*.lua` | one map per file; written on first start, then yours to edit |
 | `storage/` | tile cache of maps without their own folder |
@@ -27,6 +27,26 @@ or remove others (user menu → Users). Each user has an own POI set (marks, lin
 polygons and their folders), kept on the server, so it is the same on every device.
 POI a browser kept before (in localStorage) move to the server on the first login there.
 Tiles, maps, settings, GPS and recorded routes are shared by all users.
+
+What a user may do:
+
+| | Users | Admins |
+|---|---|---|
+| Switch maps and layers, apply saved styles, see GPS and routes | yes | yes |
+| Own POI set | yes | yes |
+| Map settings (cache folder, API key), network mode, GPS service and recording, saving styles | — | yes |
+| Download jobs (`/job/*`) | — | yes |
+| Add and remove users | — | yes |
+
+Without a login only the UI's files and tiles answer (other programs may read tiles, as before).
+
+## Download jobs
+
+Right-click a polygon → *Download*: the job fetches every tile the polygon touches at the
+chosen zooms (`service.threads` at a time), skips cached ones unless told to overwrite them
+(all, or those stored before a date). Jobs run one after another; the job manager (View menu)
+shows progress and starts, stops, moves and deletes them. The queue lives in memory:
+a restart empties it. A proxy per job and map generation (`/job/generate`) are not ported yet.
 
 ## Maps in Lua
 
@@ -64,6 +84,7 @@ Mirrors the Node server, file for file:
 | `src/appDatabase.ts`, `DB/queries.ts` | `src/app_database.rs`, `src/db/queries.rs` |
 | `src/poi.ts` (`POIHandler`) | `src/poi.rs` (`PoiHandler`): routes, and the per-user POI set |
 | — (new) | `src/users.rs` (`UsersHandler`), `src/routes/auth.rs`, `src/routes/poi.rs` |
+| `src/jobmanager.ts`, `src/downloader.ts`, `helpers/tilesList.ts`, `routes/job.ts` | `src/job_manager.rs` (`JobManager`), `src/downloader.rs` (`Downloader`), `src/tiles_list.rs`, `src/routes/job.rs` |
 | `src/userStyles.ts`, `routes/userStyles.ts` | `src/user_styles.rs`, `src/routes/user_styles.rs` |
 | `gps/gps.ts`, `gps/gps_core.ts`, `gps/gps_tcp.ts`, `routes/gps.ts` | `src/gps/mod.rs`, `src/gps/gps_core.rs`, `src/gps/gps_tcp.rs`, `src/routes/gps.rs` |
 
@@ -71,8 +92,8 @@ Mirrors the Node server, file for file:
 
 Done: tray, settings, Lua maps, tile cache and download modes, `/core/*`, Socket.IO keep-alive and stats,
 GPS over TCP from maptorium-gps-gate (`/gps/*`, route recording in `app.db`), saved user styles (`/userStyles`),
-users with logins and a POI set per user (`/auth/*`, `/poi`).
-To do: jobs (download/generate), cached-map view, file dialog API, styles, contour lines.
+users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download jobs (`/job/*`).
+To do: map generation jobs, proxy/tor, cached-map view, file dialog API, styles, contour lines.
 
 GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
 Serial ports and other sources belong to maptorium-gps-gate.

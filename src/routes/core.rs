@@ -1,5 +1,6 @@
 //! Core settings and status (routes/core.ts).
 
+use super::auth::Admin;
 use super::{Shared, answer, data};
 use crate::enums::DownloadMode;
 use crate::server::Server;
@@ -31,6 +32,7 @@ async fn get_default(State(server): Shared) -> Json<Value> {
 /// Updates the user config. `apiKeys` also go to the map handlers and their siblings.
 async fn post_default(
     State(server): Shared,
+    _: Admin,
     Json(mut body): Json<Map<String, Value>>,
 ) -> Json<Value> {
     if let Some(api_keys) = body.get_mut("apiKeys")
@@ -88,7 +90,7 @@ struct MapStorage {
     path: String,
 }
 
-async fn map_storage(State(server): Shared, Json(body): Json<MapStorage>) -> Json<Value> {
+async fn map_storage(State(server): Shared, _: Admin, Json(body): Json<MapStorage>) -> Json<Value> {
     let map_id = body.map_id.trim();
     if map_id.is_empty() {
         return answer("error", "request.core.map_storage.map_id_missing");
@@ -118,7 +120,7 @@ struct SetMode {
     mode: DownloadMode,
 }
 
-async fn mode(State(server): Shared, Json(body): Json<SetMode>) -> Json<Value> {
+async fn mode(State(server): Shared, _: Admin, Json(body): Json<SetMode>) -> Json<Value> {
     let mode = serde_json::to_value(body.mode).unwrap_or_default();
     match server.user_config.set_def_config("mode", mode) {
         Ok(()) => answer("success", "request.core.mode.updated"),
@@ -195,5 +197,57 @@ mod tests {
         call_json(&f.server, "POST", "/core/mode", json!({ "mode": "force" })).await;
         let answer = call_json(&f.server, "GET", "/core/default", Value::Null).await;
         assert_eq!(answer["data"]["mode"], "force");
+    }
+}
+
+#[cfg(test)]
+mod rights {
+    use crate::routes::testing::{call_with, fixture};
+    use axum::http::StatusCode;
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn users_read_settings_and_only_admins_change_them() {
+        let f = fixture();
+        let user = f.session("anna", false);
+        let admin = f.session("boss", true);
+        let get = |uri: &'static str, who: Option<String>| {
+            let server = f.server.clone();
+            async move {
+                call_with(&server, "GET", uri, Value::Null, who.as_deref())
+                    .await
+                    .0
+            }
+        };
+        assert_eq!(get("/core/maps", None).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(get("/core/maps", Some(user.clone())).await, StatusCode::OK);
+        assert_eq!(
+            get("/core/default", Some(user.clone())).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            get("/gps/stop", Some(user.clone())).await,
+            StatusCode::FORBIDDEN
+        );
+
+        let change = json!({ "mode": "disable" });
+        let (status, _, _) =
+            call_with(&f.server, "POST", "/core/mode", change.clone(), Some(&user)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, answer, _) =
+            call_with(&f.server, "POST", "/core/mode", change, Some(&admin)).await;
+        assert_eq!(
+            (status, answer["result"].clone()),
+            (StatusCode::OK, json!("success"))
+        );
+        let (status, _, _) = call_with(
+            &f.server,
+            "POST",
+            "/userStyles/save",
+            json!({ "name": "x", "style": {} }),
+            Some(&user),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
     }
 }

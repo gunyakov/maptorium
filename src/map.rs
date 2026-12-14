@@ -72,6 +72,11 @@ impl MapHandler {
     }
 
     /// Set API key for maps that require one (MapBox, Maptorium).
+    /// The client tile requests use unless a job brings its own.
+    pub fn http(&self) -> &HttpEngine {
+        &self.http
+    }
+
     pub fn set_api_key(&self, api_key: &str) {
         if !api_key.is_empty() {
             *self.api_key.write().expect("api key lock") = api_key.into();
@@ -90,15 +95,24 @@ impl MapHandler {
     /// Downloads the tile and saves it. A 404 is saved as "no tile here".
     /// Returns the HTTP code (0: no answer) and the tile.
     pub async fn download(&self, z: u32, x: u32, y: u32) -> (u16, Vec<u8>) {
-        self.fetch(z, x, y, false).await
+        self.fetch(&self.http, z, x, y, false).await
     }
 
     /// Like [`Self::download`], but replaces the cached copy.
     pub async fn update(&self, z: u32, x: u32, y: u32) -> (u16, Vec<u8>) {
-        self.fetch(z, x, y, true).await
+        self.fetch(&self.http, z, x, y, true).await
     }
 
-    async fn fetch(&self, z: u32, x: u32, y: u32, replace: bool) -> (u16, Vec<u8>) {
+    /// Downloads with another HTTP client (a job's own network settings);
+    /// `replace`: replace the cached copy.
+    pub async fn fetch(
+        &self,
+        http: &HttpEngine,
+        z: u32,
+        x: u32,
+        y: u32,
+        replace: bool,
+    ) -> (u16, Vec<u8>) {
         let tile_url = match self.get_url(z, x, y).await {
             Ok(url) => url,
             Err(e) => {
@@ -106,7 +120,7 @@ impl MapHandler {
                 return (0, Vec::new());
             }
         };
-        let http = self.http.get(&tile_url, &self.info.headers).await;
+        let http = http.get(&tile_url, &self.info.headers).await;
         let blob = match http.code {
             200 => http.response,
             404 => Vec::new(),

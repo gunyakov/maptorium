@@ -20,6 +20,8 @@ pub struct Service {
     /// `0.0.0.0`: reachable from the local network. A change takes effect after restart.
     pub host: IpAddr,
     pub port: u16,
+    /// Tiles a download job fetches at the same time.
+    pub threads: usize,
 }
 
 impl Default for Service {
@@ -27,6 +29,7 @@ impl Default for Service {
         Self {
             host: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             port: 9009,
+            threads: 4,
         }
     }
 }

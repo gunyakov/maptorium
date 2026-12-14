@@ -6,16 +6,19 @@
 mod app_database;
 mod config;
 mod db;
+mod downloader;
 mod enums;
 mod gps;
 mod http_engine;
 mod io;
+mod job_manager;
 mod map;
 mod maps;
 mod poi;
 mod routes;
 mod server;
 mod statistics;
+mod tiles_list;
 #[cfg(any(target_os = "linux", windows))]
 mod tray;
 mod user_styles;

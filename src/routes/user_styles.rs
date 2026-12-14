@@ -1,5 +1,6 @@
 //! Saved MapLibre styles (routes/userStyles.ts).
 
+use super::auth::Admin;
 use super::{Shared, answer};
 use crate::server::Server;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -40,7 +41,11 @@ async fn get_one(State(server): Shared, Path(id): Path<String>) -> Json<Value> {
     }
 }
 
-async fn save(State(server): Shared, Json(body): Json<Map<String, Value>>) -> Json<Value> {
+async fn save(
+    State(server): Shared,
+    _: Admin,
+    Json(body): Json<Map<String, Value>>,
+) -> Json<Value> {
     let name = body
         .get("name")
         .and_then(Value::as_str)
@@ -65,7 +70,11 @@ async fn save(State(server): Shared, Json(body): Json<Map<String, Value>>) -> Js
     }
 }
 
-async fn delete(State(server): Shared, Json(body): Json<Map<String, Value>>) -> Json<Value> {
+async fn delete(
+    State(server): Shared,
+    _: Admin,
+    Json(body): Json<Map<String, Value>>,
+) -> Json<Value> {
     let id = match body.get("ID") {
         Some(Value::Number(n)) => n.as_i64(),
         Some(Value::String(s)) => s.trim().parse().ok(),

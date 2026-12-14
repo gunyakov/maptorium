@@ -29,6 +29,10 @@ impl Statistics {
         counter.fetch_add(value, Ordering::Relaxed);
     }
 
+    pub fn sub(counter: &AtomicU64, value: u64) {
+        counter.fetch_sub(value, Ordering::Relaxed);
+    }
+
     pub fn snapshot(&self) -> Stat {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         Stat {

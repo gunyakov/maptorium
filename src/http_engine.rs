@@ -22,17 +22,39 @@ impl HttpResponse {
 #[derive(Clone)]
 pub struct HttpEngine {
     client: reqwest::Client,
+    user_agent: String,
+    /// Milliseconds.
+    timeout: u64,
 }
 
 impl HttpEngine {
     pub fn new(config: &ServerConfig) -> Result<Self, String> {
         let request = &config.network.request;
+        Self::build(&request.user_agent, request.timeout)
+    }
+
+    /// A client of its own with another user agent and timeout (milliseconds);
+    /// an empty user agent or a zero timeout keeps this client's.
+    pub fn tuned(&self, user_agent: &str, timeout: u64) -> Result<Self, String> {
+        let user_agent = match user_agent.trim() {
+            "" => &self.user_agent,
+            given => given,
+        };
+        let timeout = if timeout == 0 { self.timeout } else { timeout };
+        Self::build(user_agent, timeout)
+    }
+
+    fn build(user_agent: &str, timeout: u64) -> Result<Self, String> {
         let client = reqwest::Client::builder()
-            .user_agent(request.user_agent.clone())
-            .timeout(Duration::from_millis(request.timeout))
+            .user_agent(user_agent)
+            .timeout(Duration::from_millis(timeout))
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            user_agent: user_agent.into(),
+            timeout,
+        })
     }
 
     pub async fn get(&self, url: &str, headers: &BTreeMap<String, String>) -> HttpResponse {

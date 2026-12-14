@@ -6,6 +6,7 @@ use crate::db::TileStorage;
 use crate::gps::Gps;
 use crate::http_engine::HttpEngine;
 use crate::io::Io;
+use crate::job_manager::JobManager;
 use crate::maps::Maps;
 use crate::poi::PoiHandler;
 use crate::statistics::Statistics;
@@ -19,12 +20,15 @@ use tokio_util::sync::CancellationToken;
 pub struct Server {
     pub paths: Paths,
     pub user_config: UserConfigStore,
-    pub stat: Statistics,
+    pub stat: Arc<Statistics>,
     pub io: Arc<Io>,
     pub poi: Arc<PoiHandler>,
     pub gps: Gps,
     pub user_styles: UserStylesHandler,
     pub users: Arc<UsersHandler>,
+    pub jobs: Arc<JobManager>,
+    /// Tiles a download job fetches at the same time.
+    pub job_threads: usize,
     maps: RwLock<Arc<Maps>>,
     tile_storage: Arc<TileStorage>,
     http: HttpEngine,
@@ -43,10 +47,12 @@ impl Server {
         Ok(Self {
             paths,
             user_config,
-            stat: Statistics::default(),
+            stat: Arc::default(),
             gps: Gps::new(poi.clone(), io.clone()),
             user_styles: UserStylesHandler::new(app_db.clone()),
             users: Arc::new(UsersHandler::new(app_db)),
+            jobs: Arc::new(JobManager::new(io.clone())),
+            job_threads: config.service.threads,
             io,
             poi,
             maps: RwLock::new(Arc::new(Maps::default())),

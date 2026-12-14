@@ -1,5 +1,5 @@
 //! Socket.IO channel to the web UI (src/io.ts): answers its keep-alive `ping`,
-//! pushes download statistics (`stat`) when they change, and GPS events.
+//! pushes download statistics (`stat`) when they change, job progress and GPS events.
 
 use crate::server::Server;
 use serde::Serialize;
@@ -28,6 +28,20 @@ impl Io {
     pub async fn send_route_point(&self, lat: f64, lng: f64) {
         self.emit("gps.routepoint", &json!({ "lat": lat, "lng": lng }))
             .await;
+    }
+
+    /// A download job's counters, every second while it runs.
+    pub async fn send_job_stat(&self, job_id: &str, stat: &impl Serialize) {
+        self.emit("stat.job", &json!({ "ID": job_id, "stat": stat }))
+            .await;
+    }
+
+    pub async fn send_job_start(&self, job_id: &str) {
+        self.emit("job.start", &json!({ "jobID": job_id })).await;
+    }
+
+    pub async fn send_job_end(&self, job_id: &str) {
+        self.emit("job.end", &json!({ "jobID": job_id })).await;
     }
 
     async fn emit(&self, event: &'static str, data: &impl Serialize) {
