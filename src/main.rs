@@ -9,6 +9,7 @@ mod config;
 mod db;
 mod downloader;
 mod enums;
+mod generator;
 mod gps;
 mod http_engine;
 mod io;

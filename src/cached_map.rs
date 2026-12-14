@@ -171,7 +171,7 @@ fn check(
         if stop.is_cancelled() {
             return None;
         }
-        let state = match map.check_tile_blocking(tile.z, tile.x, tile.y) {
+        let state = match map.check_tile_blocking(tile.z, tile.x, tile.y, false) {
             Ok(Some(found)) if found.s > 0 => TileInCache::Present,
             Ok(Some(_)) => TileInCache::Empty,
             Ok(None) => TileInCache::Missing,

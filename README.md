@@ -35,7 +35,7 @@ What a user may do:
 | Switch maps and layers, apply saved styles, see GPS and routes | yes | yes |
 | Own POI set | yes | yes |
 | Map settings (cache folder, API key), network mode, GPS service and recording, saving styles | — | yes |
-| Download jobs (`/job/*`) | — | yes |
+| Download and generate jobs (`/job/*`) | — | yes |
 | Browse the server's folders to pick a cache folder (`/fs/*`) | — | yes |
 | Add and remove users | — | yes |
 
@@ -47,7 +47,18 @@ Right-click a polygon → *Download*: the job fetches every tile the polygon tou
 chosen zooms (`service.threads` at a time), skips cached ones unless told to overwrite them
 (all, or those stored before a date). Jobs run one after another; the job manager (View menu)
 shows progress and starts, stops, moves and deletes them. The queue lives in memory:
-a restart empties it. A proxy per job and map generation (`/job/generate`) are not ported yet.
+a restart empties it. A proxy per job is not ported yet.
+
+## Generate jobs
+
+Right-click a polygon → *Generate zooms*: lower zooms are drawn from the tiles already
+cached at a base zoom, so an area downloaded at zoom 14 can be seen from zoom 10 without
+downloading zooms 10–13. Each new tile is made of the 4 tiles under it (*Draw from the
+previous zoom*, the highest zoom first) or straight from the base zoom (at most 8 zooms
+up for 256 px tiles). Cached tiles are kept unless *Overwrite existing tiles*; *Complete
+tiles only* skips a tile when one of its source tiles is missing. Tiles are written in
+the map's format (JPEG on white for JPEG maps, PNG or WebP otherwise). Image maps only.
+Generate jobs share the queue and the job manager with download jobs.
 
 ## Cached-map view
 
@@ -93,7 +104,7 @@ Mirrors the Node server, file for file:
 | `src/poi.ts` (`POIHandler`) | `src/poi.rs` (`PoiHandler`): routes, and the per-user POI set |
 | — (new) | `src/users.rs` (`UsersHandler`), `src/routes/auth.rs`, `src/routes/poi.rs` |
 | `helpers/cachedMaps.ts`, `routes/map.ts` | `src/cached_map.rs` (`CachedMaps`), `src/routes/map.rs` |
-| `src/jobmanager.ts`, `src/downloader.ts`, `helpers/tilesList.ts`, `routes/job.ts` | `src/job_manager.rs` (`JobManager`), `src/downloader.rs` (`Downloader`), `src/tiles_list.rs`, `src/routes/job.rs` |
+| `src/jobmanager.ts`, `src/downloader.ts`, `src/generator.ts`, `helpers/tilesList.ts`, `routes/job.ts` | `src/job_manager.rs` (`JobManager`), `src/downloader.rs` (`Downloader`), `src/generator.rs` (`Generator`), `src/tiles_list.rs`, `src/routes/job.rs` |
 | `routes/fs.ts` | `src/routes/fs.rs` (folders only) |
 | `src/userStyles.ts`, `routes/userStyles.ts` | `src/user_styles.rs`, `src/routes/user_styles.rs` |
 | `gps/gps.ts`, `gps/gps_core.ts`, `gps/gps_tcp.ts`, `routes/gps.ts` | `src/gps/mod.rs`, `src/gps/gps_core.rs`, `src/gps/gps_tcp.rs`, `src/routes/gps.rs` |
@@ -102,8 +113,8 @@ Mirrors the Node server, file for file:
 
 Done: tray, settings, Lua maps, tile cache and download modes, `/core/*`, Socket.IO keep-alive and stats,
 GPS over TCP from maptorium-gps-gate (`/gps/*`, route recording in `app.db`), saved user styles (`/userStyles`),
-users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download jobs (`/job/*`), cached-map view (`/map/cached/poi`), folder picker (`/fs/*`).
-To do: map generation jobs, proxy/tor, styles, contour lines.
+users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download and generate jobs (`/job/*`), cached-map view (`/map/cached/poi`), folder picker (`/fs/*`).
+To do: proxy/tor, styles, contour lines.
 
 GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
 Serial ports and other sources belong to maptorium-gps-gate.

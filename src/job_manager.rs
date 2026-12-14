@@ -1,8 +1,9 @@
-//! The job queue (src/jobmanager.ts). A new job starts at once when nothing
+//! The job queue (src/jobmanager.ts): download and generate jobs. A new job starts at once when nothing
 //! runs; when a job is done it leaves the queue and the first one left starts.
 //! Jobs live in memory: a restart empties the queue.
 
 use crate::downloader::{Downloader, RunEnd};
+use crate::generator::Generator;
 use crate::io::Io;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -20,9 +21,51 @@ pub struct JobsList {
     pub running: bool,
 }
 
+/// What a job does.
+#[derive(Clone)]
+pub enum Work {
+    Download(Arc<Downloader>),
+    Generate(Arc<Generator>),
+}
+
+impl Work {
+    fn kind(&self) -> &'static str {
+        match self {
+            Work::Download(_) => "download",
+            Work::Generate(_) => "generate",
+        }
+    }
+
+    fn map_id(&self) -> &str {
+        match self {
+            Work::Download(work) => work.map_id(),
+            Work::Generate(work) => work.map_id(),
+        }
+    }
+
+    async fn run(self, stop: CancellationToken, io: Arc<Io>, id: String) -> RunEnd {
+        match self {
+            Work::Download(work) => work.run(stop, io, id).await,
+            Work::Generate(work) => work.run(stop, io, id).await,
+        }
+    }
+}
+
+impl From<Downloader> for Work {
+    fn from(work: Downloader) -> Self {
+        Work::Download(Arc::new(work))
+    }
+}
+
+impl From<Generator> for Work {
+    fn from(work: Generator) -> Self {
+        Work::Generate(Arc::new(work))
+    }
+}
+
 struct Job {
     id: String,
-    work: Arc<Downloader>,
+    work: Work,
     /// Cancels the current run; `None` while stopped.
     run: Option<CancellationToken>,
 }
@@ -41,7 +84,7 @@ impl JobManager {
     }
 
     /// Queues the job; starts it when no other runs. Answers its ID.
-    pub fn add(self: &Arc<Self>, work: Downloader) -> String {
+    pub fn add(self: &Arc<Self>, work: impl Into<Work>) -> String {
         let mut bytes = [0u8; 16];
         if getrandom::fill(&mut bytes).is_err() {
             bytes = fastrand::u128(..).to_le_bytes();
@@ -51,7 +94,7 @@ impl JobManager {
             let mut jobs = self.lock();
             jobs.push(Job {
                 id: id.clone(),
-                work: Arc::new(work),
+                work: work.into(),
                 run: None,
             });
             jobs.iter().all(|job| job.run.is_none())
@@ -141,7 +184,7 @@ impl JobManager {
             .iter()
             .map(|job| JobsList {
                 id: job.id.clone(),
-                kind: "download",
+                kind: job.work.kind(),
                 map_id: job.work.map_id().to_owned(),
                 running: job.run.is_some(),
             })

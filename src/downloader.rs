@@ -98,16 +98,33 @@ pub struct JobStat {
     pub queue: u64,
 }
 
+/// A job's counters, shared by its workers; read as a [`JobStat`].
 #[derive(Default)]
-struct Counters {
-    download: AtomicU64,
-    error: AtomicU64,
-    empty: AtomicU64,
-    size: AtomicU64,
-    skip: AtomicU64,
-    time: AtomicU64,
-    total: AtomicU64,
-    queue: AtomicU64,
+pub(crate) struct Counters {
+    pub download: AtomicU64,
+    pub error: AtomicU64,
+    pub empty: AtomicU64,
+    pub size: AtomicU64,
+    pub skip: AtomicU64,
+    pub time: AtomicU64,
+    pub total: AtomicU64,
+    pub queue: AtomicU64,
+}
+
+impl Counters {
+    pub fn stat(&self) -> JobStat {
+        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        JobStat {
+            download: read(&self.download),
+            error: read(&self.error),
+            empty: read(&self.empty),
+            size: read(&self.size),
+            skip: read(&self.skip),
+            time: read(&self.time),
+            total: read(&self.total),
+            queue: read(&self.queue),
+        }
+    }
 }
 
 /// How a run ended.
@@ -166,18 +183,7 @@ impl Downloader {
     }
 
     pub fn stat(&self) -> JobStat {
-        let c = &self.counters;
-        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        JobStat {
-            download: read(&c.download),
-            error: read(&c.error),
-            empty: read(&c.empty),
-            size: read(&c.size),
-            skip: read(&c.skip),
-            time: read(&c.time),
-            total: read(&c.total),
-            queue: read(&c.queue),
-        }
+        self.counters.stat()
     }
 
     /// Downloads until every tile is done or `stop` is cancelled.

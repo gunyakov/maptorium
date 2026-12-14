@@ -2,13 +2,14 @@
 //!
 //! - GET  /job/list            the queue (an empty list is a list, not a warning)
 //! - POST /job/download        `{ polygonID, polygon, download, customNetworkConfig, network }`
+//! - POST /job/generate        `{ mapID, polygon, zoom, fromZoom, updateTiles, completeTiles, previousZoom }`
 //! - GET  /job/{start,stop,up,down,delete}/{jobID}
-//!
-//! Map generation (/job/generate) is not ported yet.
 
 use super::auth::Admin;
 use super::{Shared, answer, data};
 use crate::downloader::{DownloadConfig, Downloader, JobNetwork, Refresh};
+use crate::generator::{GenerateConfig, Generator};
+use crate::maps::lua::MapFormat;
 use crate::server::Server;
 use crate::tiles_list::{LatLng, tiles_in_bounds};
 use axum::extract::{Path, State};
@@ -28,6 +29,7 @@ pub fn router() -> Router<Arc<Server>> {
     Router::new()
         .route("/list", get(list))
         .route("/download", post(download))
+        .route("/generate", post(generate))
         .route("/start/{id}", get(start))
         .route("/stop/{id}", get(stop))
         .route("/up/{id}", get(up))
@@ -63,6 +65,54 @@ async fn download(State(server): Shared, _: Admin, Json(body): Json<Value>) -> J
             answer("error", "request.job.validation.network_invalid")
         }
     }
+}
+
+async fn generate(State(server): Shared, _: Admin, Json(body): Json<Value>) -> Json<Value> {
+    let config = match GenerateConfig::try_from(body) {
+        Ok(config) => config,
+        Err(message) => return answer("warning", message),
+    };
+    let Some(map) = server.maps().get_map_handler(&config.map_id) else {
+        return answer("error", "request.job.validation.map_handler_missing");
+    };
+    if let Err(message) = fits_map(&config, map.info().format, map.info().tile_size) {
+        return answer("warning", message);
+    }
+    server
+        .jobs
+        .add(Generator::new(config, map, server.cached.clone()));
+    answer("success", "request.job.generate.added")
+}
+
+/// Only image tiles can be drawn, each source tile at least a pixel big,
+/// and the tiles read must fit a job.
+fn fits_map(
+    config: &GenerateConfig,
+    format: MapFormat,
+    tile_size: u32,
+) -> Result<(), &'static str> {
+    if format != MapFormat::Raster {
+        return Err("request.job.validation.generate_format_invalid");
+    }
+    let lowest = config
+        .zooms
+        .iter()
+        .min()
+        .copied()
+        .unwrap_or(config.from_zoom);
+    let span = if config.previous_zoom {
+        1
+    } else {
+        config.from_zoom - lowest
+    };
+    if 1u64 << span > u64::from(tile_size) {
+        return Err("request.job.validation.generate_zoom_too_far");
+    }
+    let read = tiles_in_bounds(&config.polygon, config.from_zoom, tile_size);
+    if read.saturating_mul(config.zooms.len() as u64) > MAX_JOB_TILES {
+        return Err("request.job.validation.too_many_tiles");
+    }
+    Ok(())
 }
 
 async fn start(State(server): Shared, _: Admin, Path(id): Path<String>) -> Json<Value> {
@@ -199,6 +249,81 @@ impl TryFrom<Value> for DownloadConfig {
                 &download.date_empty,
             )?,
             network,
+        })
+    }
+}
+
+/// The old UI sent zooms as strings ("12"); numbers are taken too.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ZoomValue {
+    Number(u32),
+    Text(String),
+}
+
+impl ZoomValue {
+    fn level(&self) -> Option<u32> {
+        let level = match self {
+            ZoomValue::Number(level) => *level,
+            ZoomValue::Text(text) => text.trim().parse().ok()?,
+        };
+        (level <= MAX_ZOOM).then_some(level)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerateOrder {
+    #[serde(rename = "mapID")]
+    map_id: String,
+    polygon: Value,
+    zoom: Vec<ZoomValue>,
+    from_zoom: ZoomValue,
+    #[serde(default)]
+    update_tiles: bool,
+    #[serde(default)]
+    complete_tiles: bool,
+    #[serde(default)]
+    previous_zoom: bool,
+}
+
+impl TryFrom<Value> for GenerateConfig {
+    type Error = &'static str;
+
+    fn try_from(body: Value) -> Result<Self, Self::Error> {
+        let order: GenerateOrder =
+            serde_json::from_value(body).map_err(|_| "request.job.validation.body_invalid")?;
+        let map_id = order.map_id.trim().to_owned();
+        if map_id.is_empty() {
+            return Err("request.job.validation.map_id_invalid");
+        }
+        let polygon = polygon_of(order.polygon).ok_or("request.job.validation.polygon_invalid")?;
+        let from_zoom = order
+            .from_zoom
+            .level()
+            .ok_or("request.job.validation.from_zoom_invalid")?;
+        let mut zooms = order
+            .zoom
+            .iter()
+            .map(ZoomValue::level)
+            .collect::<Option<Vec<u32>>>()
+            .ok_or("request.job.validation.zoom_invalid")?;
+        zooms.sort_unstable();
+        zooms.dedup();
+        if zooms.is_empty() {
+            return Err("request.job.validation.zoom_empty");
+        }
+        if zooms.iter().any(|zoom| *zoom >= from_zoom) {
+            return Err("request.job.validation.generate_zoom_relation_invalid");
+        }
+        Ok(GenerateConfig {
+            map_id,
+            polygon,
+            zooms,
+            from_zoom,
+            update_tiles: order.update_tiles,
+            complete_tiles: order.complete_tiles,
+            previous_zoom: order.previous_zoom,
         })
     }
 }
@@ -349,6 +474,79 @@ mod tests {
         );
     }
 
+    fn generate_order() -> Value {
+        json!({
+            "mapID": "osm",
+            "polygonID": 7,
+            "polygon": order()["polygon"],
+            "zoom": ["10", 8, "10"],
+            "fromZoom": "12",
+            "updateTiles": true,
+            "previousZoom": false
+        })
+    }
+
+    #[test]
+    fn a_generate_order_takes_zooms_as_text_or_numbers() {
+        let config = GenerateConfig::try_from(generate_order()).unwrap();
+        assert_eq!((config.zooms, config.from_zoom), (vec![8, 10], 12));
+        assert!(config.update_tiles && !config.complete_tiles && !config.previous_zoom);
+    }
+
+    #[test]
+    fn bad_generate_orders_are_refused_with_the_reason() {
+        let refused = |change: fn(&mut Value)| {
+            let mut body = generate_order();
+            change(&mut body);
+            GenerateConfig::try_from(body).unwrap_err()
+        };
+        assert_eq!(
+            refused(|b| b["zoom"] = json!(["12"])),
+            "request.job.validation.generate_zoom_relation_invalid"
+        );
+        assert_eq!(
+            refused(|b| b["zoom"] = json!([])),
+            "request.job.validation.zoom_empty"
+        );
+        assert_eq!(
+            refused(|b| b["zoom"] = json!(["x"])),
+            "request.job.validation.zoom_invalid"
+        );
+        assert_eq!(
+            refused(|b| b["fromZoom"] = json!("25")),
+            "request.job.validation.from_zoom_invalid"
+        );
+        assert_eq!(
+            refused(|b| b["mapID"] = json!(" ")),
+            "request.job.validation.map_id_invalid"
+        );
+        assert_eq!(
+            refused(|b| b["polygon"] = json!([])),
+            "request.job.validation.polygon_invalid"
+        );
+    }
+
+    #[test]
+    fn a_generate_job_must_fit_the_map() {
+        let mut config = GenerateConfig::try_from(generate_order()).unwrap();
+        assert_eq!(fits_map(&config, MapFormat::Raster, 256), Ok(()));
+        assert_eq!(
+            fits_map(&config, MapFormat::Vector, 256),
+            Err("request.job.validation.generate_format_invalid")
+        );
+        // 256 px tiles: a tile can be drawn from at most 8 zooms up.
+        config.zooms = vec![3];
+        assert_eq!(
+            fits_map(&config, MapFormat::Raster, 256),
+            Err("request.job.validation.generate_zoom_too_far")
+        );
+        config.zooms = vec![4];
+        assert_eq!(fits_map(&config, MapFormat::Raster, 256), Ok(()));
+        config.previous_zoom = true;
+        config.zooms = vec![0];
+        assert_eq!(fits_map(&config, MapFormat::Raster, 256), Ok(()));
+    }
+
     #[test]
     fn dates_are_read_as_utc_days() {
         assert_eq!(unix_day("1970-01-01"), Some(0));
@@ -366,6 +564,15 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _, _) =
             call_with(&f.server, "POST", "/job/download", order(), Some(&user)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = call_with(
+            &f.server,
+            "POST",
+            "/job/generate",
+            generate_order(),
+            Some(&user),
+        )
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
 
         let (_, answer, _) =
