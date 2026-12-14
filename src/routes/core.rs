@@ -1,0 +1,196 @@
+//! Core settings and status (routes/core.ts).
+
+use super::{Shared, answer, data};
+use crate::enums::DownloadMode;
+use crate::server::Server;
+use axum::extract::State;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub fn router() -> Router<Arc<Server>> {
+    Router::new()
+        .route("/updates", get(updates))
+        .route("/default", get(get_default).post(post_default))
+        .route("/maps", get(maps))
+        .route("/map-storage", post(map_storage))
+        .route("/mode", post(mode))
+}
+
+async fn updates(State(server): Shared) -> Json<Value> {
+    data(json!({ "stat": server.stat.snapshot() }))
+}
+
+async fn get_default(State(server): Shared) -> Json<Value> {
+    data(server.user_config.user_config())
+}
+
+/// Updates the user config. `apiKeys` also go to the map handlers and their siblings.
+async fn post_default(
+    State(server): Shared,
+    Json(mut body): Json<Map<String, Value>>,
+) -> Json<Value> {
+    if let Some(api_keys) = body.get_mut("apiKeys")
+        && let Err(message) = set_api_keys(&server, api_keys)
+    {
+        return answer("error", message);
+    }
+    match server.user_config.set_def_config_many(body) {
+        Ok(()) => answer("success", "request.core.default.updated"),
+        Err(e) => {
+            log::warn!("user config: {e}");
+            answer("warning", "request.core.default.updated_with_save_warning")
+        }
+    }
+}
+
+/// Gives each key to its map and the map's siblings; adds the siblings to `api_keys`.
+fn set_api_keys(server: &Server, api_keys: &mut Value) -> Result<(), &'static str> {
+    let Value::Object(keys) = api_keys else {
+        return Err("request.core.default.api_keys.map_id_read_failed");
+    };
+    if keys.is_empty() {
+        return Err("request.core.default.api_keys.map_id_read_failed");
+    }
+    let maps = server.maps();
+    let given: Vec<(String, Value)> = keys.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (map_id, value) in given {
+        let Some(handler) = maps.get_map_handler(&map_id) else {
+            return Err("request.core.default.api_keys.map_id_missing");
+        };
+        let api_key = value.as_str().unwrap_or_default();
+        handler.set_api_key(api_key);
+        for sibling_id in maps.get_sibling_map_ids(&map_id) {
+            if let Some(sibling) = maps.get_map_handler(&sibling_id) {
+                sibling.set_api_key(api_key);
+            }
+            keys.insert(sibling_id, value.clone());
+        }
+    }
+    Ok(())
+}
+
+async fn maps(State(server): Shared) -> Json<Value> {
+    data(server.maps().get_maps_info())
+}
+
+#[derive(Deserialize)]
+struct MapStorage {
+    #[serde(rename = "mapID", default)]
+    map_id: String,
+    #[serde(default)]
+    path: String,
+}
+
+async fn map_storage(State(server): Shared, Json(body): Json<MapStorage>) -> Json<Value> {
+    let map_id = body.map_id.trim();
+    if map_id.is_empty() {
+        return answer("error", "request.core.map_storage.map_id_missing");
+    }
+    let path = PathBuf::from(body.path.trim());
+    if body.path.trim().is_empty() {
+        return answer("error", "request.core.map_storage.path_missing");
+    }
+    if !path.is_dir() {
+        return answer("error", "request.core.map_storage.path_invalid");
+    }
+    match server
+        .maps()
+        .set_map_storage_path(map_id, &path, Some(&server.user_config))
+    {
+        Ok(true) => answer("success", "request.core.map_storage.updated"),
+        Ok(false) => answer("warning", "request.core.map_storage.update_failed"),
+        Err(e) => {
+            log::warn!("user config: {e}");
+            answer("warning", "request.core.map_storage.update_failed")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SetMode {
+    mode: DownloadMode,
+}
+
+async fn mode(State(server): Shared, Json(body): Json<SetMode>) -> Json<Value> {
+    let mode = serde_json::to_value(body.mode).unwrap_or_default();
+    match server.user_config.set_def_config("mode", mode) {
+        Ok(()) => answer("success", "request.core.mode.updated"),
+        Err(e) => {
+            log::warn!("user config: {e}");
+            answer("warning", "request.core.mode.updated_with_save_warning")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::UserConfigStore;
+    use crate::routes::testing::{call_json, fixture};
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn lists_maps_in_the_old_shape() {
+        let f = fixture();
+        let answer = call_json(&f.server, "GET", "/core/maps", Value::Null).await;
+        let osm = answer["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "osm")
+            .unwrap()
+            .clone();
+        assert_eq!(osm["type"], "map");
+        assert_eq!(osm["tileSize"], 256);
+        assert!(osm["storagePath"].as_str().unwrap().ends_with("OSM"));
+    }
+
+    #[tokio::test]
+    async fn api_key_reaches_sibling_maps_and_survives_restart() {
+        let f = fixture();
+        let body = json!({ "apiKeys": { "mapbox": "secret" }, "zoom": 11 });
+        let answer = call_json(&f.server, "POST", "/core/default", body).await;
+        assert_eq!(answer["result"], "success");
+        let layer = f.server.maps().get_map_handler("mapbox_layer").unwrap();
+        assert_eq!(layer.get_info().api_key, "secret");
+        let reopened = UserConfigStore::open(f.server.paths.user_config(), &[]).unwrap();
+        let reopened = reopened.user_config();
+        assert_eq!(reopened.api_keys["mapbox_layer"], "secret");
+        assert_eq!(reopened.rest["zoom"], 11);
+    }
+
+    #[tokio::test]
+    async fn api_key_for_an_unknown_map_is_refused() {
+        let f = fixture();
+        let body = json!({ "apiKeys": { "nosuchmap": "k" } });
+        let answer = call_json(&f.server, "POST", "/core/default", body).await;
+        assert_eq!(
+            answer["message"],
+            "request.core.default.api_keys.map_id_missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn map_storage_needs_an_existing_folder() {
+        let f = fixture();
+        let missing = json!({ "mapID": "osm", "path": f.dir.join("nope") });
+        let answer = call_json(&f.server, "POST", "/core/map-storage", missing).await;
+        assert_eq!(answer["result"], "error");
+        let given = json!({ "mapID": "maptorium", "path": f.dir });
+        let answer = call_json(&f.server, "POST", "/core/map-storage", given).await;
+        assert_eq!(answer["result"], "success");
+        let layer = f.server.maps().get_map_handler("maptorium_layer").unwrap();
+        assert_eq!(layer.get_path(), f.dir);
+    }
+
+    #[tokio::test]
+    async fn mode_is_saved() {
+        let f = fixture();
+        call_json(&f.server, "POST", "/core/mode", json!({ "mode": "force" })).await;
+        let answer = call_json(&f.server, "GET", "/core/default", Value::Null).await;
+        assert_eq!(answer["data"]["mode"], "force");
+    }
+}
