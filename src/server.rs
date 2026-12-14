@@ -1,6 +1,7 @@
 //! The HTTP + Socket.IO server (server.ts) and the state its routes share.
 
 use crate::app_database::AppDatabase;
+use crate::cached_map::CachedMaps;
 use crate::config::{Paths, ServerConfig, UserConfigStore};
 use crate::db::TileStorage;
 use crate::gps::Gps;
@@ -27,6 +28,7 @@ pub struct Server {
     pub user_styles: UserStylesHandler,
     pub users: Arc<UsersHandler>,
     pub jobs: Arc<JobManager>,
+    pub cached: Arc<CachedMaps>,
     /// Tiles a download job fetches at the same time.
     pub job_threads: usize,
     maps: RwLock<Arc<Maps>>,
@@ -52,6 +54,7 @@ impl Server {
             user_styles: UserStylesHandler::new(app_db.clone()),
             users: Arc::new(UsersHandler::new(app_db)),
             jobs: Arc::new(JobManager::new(io.clone())),
+            cached: Arc::new(CachedMaps::new(io.clone())),
             job_threads: config.service.threads,
             io,
             poi,

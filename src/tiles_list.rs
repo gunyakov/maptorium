@@ -76,6 +76,26 @@ pub fn tile_list_by_polygon(points: &[LatLng], zoom: u32, tile_size: u32) -> Vec
     tiles
 }
 
+/// How many tiles the polygon's bounding box holds: an upper bound of
+/// [`tile_list_by_polygon`]'s length that costs nothing to compute.
+pub fn tiles_in_bounds(points: &[LatLng], zoom: u32, tile_size: u32) -> u64 {
+    if points.is_empty() || tile_size == 0 {
+        return 0;
+    }
+    let size = f64::from(tile_size);
+    let polygon: Vec<Point> = points
+        .iter()
+        .map(|p| lat_lng_to_point(*p, zoom))
+        .map(|p| Point {
+            x: p.x / size,
+            y: p.y / size,
+        })
+        .collect();
+    let (min, max) = bounds(&polygon);
+    let side = |a: f64, b: f64| (b.floor() - a.floor()).max(0.0) as u64 + 1;
+    side(min.x, max.x) * side(min.y, max.y)
+}
+
 fn tiles_per_side(zoom: u32, tile_size: u32) -> u32 {
     let pixels = 256u64 << zoom;
     (pixels / u64::from(tile_size)).max(1) as u32
@@ -235,6 +255,13 @@ mod tests {
         // 512 px tiles: zoom 10 has 512 of them per side.
         let tiles = tile_list_by_polygon(&tile_square(10, 600, 300, 0.4), 10, 512);
         assert_eq!(xy(&tiles), [(300, 150)]);
+    }
+
+    #[test]
+    fn the_bounds_count_every_tile_of_the_box() {
+        let mut points = tile_square(10, 600, 300, 0.5);
+        points[2] = tile_square(10, 602, 301, 0.5)[2];
+        assert_eq!(tiles_in_bounds(&points, 10, 256), 3 * 2);
     }
 
     #[test]

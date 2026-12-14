@@ -4,6 +4,7 @@
 //! Maptorium: offline map tile server with a web UI, sitting in the tray.
 
 mod app_database;
+mod cached_map;
 mod config;
 mod db;
 mod downloader;

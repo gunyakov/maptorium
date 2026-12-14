@@ -7,6 +7,7 @@ pub mod auth;
 pub mod core;
 pub mod gps;
 pub mod job;
+pub mod map;
 pub mod poi;
 pub mod tile;
 pub mod user_styles;
@@ -29,6 +30,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .nest("/gps", gps::router())
         .nest("/userStyles", user_styles::router())
         .nest("/job", job::router())
+        .nest("/map", map::router())
         .route_layer(axum::middleware::from_extractor_with_state::<
             auth::CurrentUser,
             _,

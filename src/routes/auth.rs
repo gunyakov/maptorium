@@ -74,7 +74,7 @@ fn refuse(status: StatusCode, message: &str) -> Response {
 }
 
 /// The session token from the Cookie header.
-fn session_token(headers: &HeaderMap) -> Option<&str> {
+pub fn session_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::COOKIE)
         .iter()

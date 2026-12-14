@@ -10,7 +10,7 @@ use super::auth::Admin;
 use super::{Shared, answer, data};
 use crate::downloader::{DownloadConfig, Downloader, JobNetwork, Refresh};
 use crate::server::Server;
-use crate::tiles_list::LatLng;
+use crate::tiles_list::{LatLng, tiles_in_bounds};
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -19,6 +19,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// A job's tile list is kept in memory (12 bytes a tile): about 1 GB at most.
+const MAX_JOB_TILES: u64 = 100_000_000;
 /// Zooms a map can have.
 const MAX_ZOOM: u32 = 24;
 
@@ -45,7 +47,13 @@ async fn download(State(server): Shared, _: Admin, Json(body): Json<Value>) -> J
     let Some(map) = server.maps().get_map_handler(&config.map_id) else {
         return answer("error", "request.job.validation.map_handler_missing");
     };
-    match Downloader::new(config, map, server.job_threads, server.stat.clone()) {
+    let tile_size = map.info().tile_size;
+    let bounds = |zoom: &u32| tiles_in_bounds(&config.polygon, *zoom, tile_size);
+    if config.zooms.iter().map(bounds).sum::<u64>() > MAX_JOB_TILES {
+        return answer("warning", "request.job.validation.too_many_tiles");
+    }
+    let (stat, cached) = (server.stat.clone(), server.cached.clone());
+    match Downloader::new(config, map, server.job_threads, stat, cached) {
         Ok(work) => {
             server.jobs.add(work);
             answer("success", "request.job.download.added")
@@ -195,7 +203,7 @@ impl TryFrom<Value> for DownloadConfig {
     }
 }
 
-fn polygon_of(value: Value) -> Option<Vec<LatLng>> {
+pub fn polygon_of(value: Value) -> Option<Vec<LatLng>> {
     let points: Vec<LatLng> = serde_json::from_value(value).ok()?;
     let fits = |p: &LatLng| (-90.0..=90.0).contains(&p.lat) && (-180.0..=180.0).contains(&p.lng);
     (points.len() >= 3 && points.iter().all(fits)).then_some(points)

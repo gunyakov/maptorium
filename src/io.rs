@@ -1,6 +1,7 @@
 //! Socket.IO channel to the web UI (src/io.ts): answers its keep-alive `ping`,
 //! pushes download statistics (`stat`) when they change, job progress and GPS events.
 
+use crate::routes::auth::session_token;
 use crate::server::Server;
 use serde::Serialize;
 use serde_json::json;
@@ -44,6 +45,13 @@ impl Io {
         self.emit("job.end", &json!({ "jobID": job_id })).await;
     }
 
+    /// To the user's browser tabs only.
+    pub async fn emit_to_user(&self, user_id: i64, event: &'static str, data: &impl Serialize) {
+        if let Some(io) = self.socket.get() {
+            let _ = io.to(user_room(user_id)).emit(event, data).await;
+        }
+    }
+
     async fn emit(&self, event: &'static str, data: &impl Serialize) {
         if let Some(io) = self.socket.get() {
             let _ = io.emit(event, data).await;
@@ -51,10 +59,20 @@ impl Io {
     }
 }
 
+fn user_room(user_id: i64) -> String {
+    format!("user:{user_id}")
+}
+
 pub fn layer(server: Arc<Server>, shutdown: CancellationToken) -> SocketIoLayer {
     let (layer, io) = SocketIo::new_layer();
-    io.ns("/", async |socket: SocketRef| {
+    let users = server.users.clone();
+    io.ns("/", async move |socket: SocketRef| {
         log::info!("User connected. Socket ID: {}", socket.id);
+        // The session cookie comes with the handshake; the UI reconnects after login.
+        let user = session_token(&socket.req_parts().headers).and_then(|t| users.session_user(t));
+        if let Some(user) = user {
+            socket.join(user_room(user.id));
+        }
         socket.on("ping", async |socket: SocketRef| {
             let _ = socket.emit("pong", &());
         });

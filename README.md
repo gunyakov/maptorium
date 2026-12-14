@@ -48,6 +48,13 @@ chosen zooms (`service.threads` at a time), skips cached ones unless told to ove
 shows progress and starts, stops, moves and deletes them. The queue lives in memory:
 a restart empties it. A proxy per job and map generation (`/job/generate`) are not ported yet.
 
+## Cached-map view
+
+Right-click a polygon → *Cached map*: cells over the map show which tiles of the chosen
+map and zoom are cached (green), known to be empty at the source (red) or missing (black).
+Any logged-in user may ask; the view goes only to that user's tabs and follows running
+download jobs live. Up to 200 000 tiles per view.
+
 ## Maps in Lua
 
 ```lua
@@ -84,6 +91,7 @@ Mirrors the Node server, file for file:
 | `src/appDatabase.ts`, `DB/queries.ts` | `src/app_database.rs`, `src/db/queries.rs` |
 | `src/poi.ts` (`POIHandler`) | `src/poi.rs` (`PoiHandler`): routes, and the per-user POI set |
 | — (new) | `src/users.rs` (`UsersHandler`), `src/routes/auth.rs`, `src/routes/poi.rs` |
+| `helpers/cachedMaps.ts`, `routes/map.ts` | `src/cached_map.rs` (`CachedMaps`), `src/routes/map.rs` |
 | `src/jobmanager.ts`, `src/downloader.ts`, `helpers/tilesList.ts`, `routes/job.ts` | `src/job_manager.rs` (`JobManager`), `src/downloader.rs` (`Downloader`), `src/tiles_list.rs`, `src/routes/job.rs` |
 | `src/userStyles.ts`, `routes/userStyles.ts` | `src/user_styles.rs`, `src/routes/user_styles.rs` |
 | `gps/gps.ts`, `gps/gps_core.ts`, `gps/gps_tcp.ts`, `routes/gps.ts` | `src/gps/mod.rs`, `src/gps/gps_core.rs`, `src/gps/gps_tcp.rs`, `src/routes/gps.rs` |
@@ -92,8 +100,8 @@ Mirrors the Node server, file for file:
 
 Done: tray, settings, Lua maps, tile cache and download modes, `/core/*`, Socket.IO keep-alive and stats,
 GPS over TCP from maptorium-gps-gate (`/gps/*`, route recording in `app.db`), saved user styles (`/userStyles`),
-users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download jobs (`/job/*`).
-To do: map generation jobs, proxy/tor, cached-map view, file dialog API, styles, contour lines.
+users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download jobs (`/job/*`), cached-map view (`/map/cached/poi`).
+To do: map generation jobs, proxy/tor, file dialog API, styles, contour lines.
 
 GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
 Serial ports and other sources belong to maptorium-gps-gate.

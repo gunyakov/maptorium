@@ -147,6 +147,11 @@ impl MapHandler {
             .flatten()
     }
 
+    /// [`Self::check_tile`] for code already off the async threads (no bytes).
+    pub fn check_tile_blocking(&self, z: u32, x: u32, y: u32) -> Result<Option<Tile>, String> {
+        self.tile_storage.get_tile(z, x, y, &self.get_path(), false)
+    }
+
     /// Insert tile (also used by map generation).
     pub async fn save(&self, z: u32, x: u32, y: u32, tile: Vec<u8>) -> bool {
         self.with_storage(move |tiles, storage| tiles.insert(z, x, y, storage, &tile, 0))

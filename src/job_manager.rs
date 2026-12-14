@@ -170,7 +170,7 @@ impl JobManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::downloader::tests::{order, test_map};
+    use crate::downloader::tests::{no_views, order, test_map};
     use crate::downloader::{JobNetwork, Refresh};
     use crate::statistics::Statistics;
     use std::time::Duration;
@@ -203,9 +203,11 @@ mod tests {
             delay: 60_000,
             ..JobNetwork::default()
         });
-        let first = manager.add(Downloader::new(slow, t.map.clone(), 1, stat.clone()).unwrap());
-        let second =
-            manager.add(Downloader::new(order(Refresh::Always), t.map.clone(), 1, stat).unwrap());
+        let first =
+            manager.add(Downloader::new(slow, t.map.clone(), 1, stat.clone(), no_views()).unwrap());
+        let second = manager.add(
+            Downloader::new(order(Refresh::Always), t.map.clone(), 1, stat, no_views()).unwrap(),
+        );
         assert_eq!(
             ids(&manager),
             [(first.clone(), true), (second.clone(), false)]
@@ -231,11 +233,20 @@ mod tests {
         let t = test_map().await;
         let stat = Arc::new(Statistics::default());
         let manager = Arc::new(JobManager::new(Arc::new(Io::default())));
-        let first = manager
-            .add(Downloader::new(order(Refresh::Always), t.map.clone(), 1, stat.clone()).unwrap());
+        let first = manager.add(
+            Downloader::new(
+                order(Refresh::Always),
+                t.map.clone(),
+                1,
+                stat.clone(),
+                no_views(),
+            )
+            .unwrap(),
+        );
         assert!(manager.stop(&first));
-        let second =
-            manager.add(Downloader::new(order(Refresh::Always), t.map.clone(), 1, stat).unwrap());
+        let second = manager.add(
+            Downloader::new(order(Refresh::Always), t.map.clone(), 1, stat, no_views()).unwrap(),
+        );
         // Nothing ran, so the new job started.
         assert_eq!(ids(&manager), [(first, false), (second, true)]);
         // When it is done, the stopped first job starts, and leaves when done too.

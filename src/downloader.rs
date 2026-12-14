@@ -4,6 +4,7 @@
 //! A job can be stopped and started again; it goes on with the tiles it has
 //! not done yet. Each run reports its counters every second (`stat.job`).
 
+use crate::cached_map::{CachedMaps, TileInCache};
 use crate::http_engine::HttpEngine;
 use crate::io::Io;
 use crate::map::MapHandler;
@@ -124,6 +125,8 @@ pub struct Downloader {
     delay: Duration,
     threads: usize,
     stat: Arc<Statistics>,
+    /// Cached-map views shown to users, updated as tiles are stored.
+    cached: Arc<CachedMaps>,
     /// `None` until the first run lists the tiles.
     tiles: Mutex<Option<VecDeque<TileXYZ>>>,
     counters: Counters,
@@ -137,6 +140,7 @@ impl Downloader {
         map: Arc<MapHandler>,
         threads: usize,
         stat: Arc<Statistics>,
+        cached: Arc<CachedMaps>,
     ) -> Result<Self, String> {
         let network = config.network.clone().unwrap_or_default();
         let http = match &config.network {
@@ -150,6 +154,7 @@ impl Downloader {
             delay: Duration::from_millis(network.delay),
             threads: threads.max(1),
             stat,
+            cached,
             tiles: Mutex::new(None),
             counters: Counters::default(),
             running: tokio::sync::Mutex::new(()),
@@ -311,10 +316,16 @@ impl Downloader {
                 c.size.fetch_add(body.len() as u64, Ordering::Relaxed);
                 Statistics::add(&global.download, 1);
                 Statistics::add(&global.size, body.len() as u64);
+                self.cached
+                    .tile_changed(&self.config.map_id, tile, TileInCache::Present)
+                    .await;
             }
             404 => {
                 c.empty.fetch_add(1, Ordering::Relaxed);
                 Statistics::add(&global.empty, 1);
+                self.cached
+                    .tile_changed(&self.config.map_id, tile, TileInCache::Empty)
+                    .await;
             }
             _ => {
                 c.error.fetch_add(1, Ordering::Relaxed);
@@ -421,6 +432,11 @@ pub mod tests {
         ]
     }
 
+    /// No user looks at a cached-map view.
+    pub fn no_views() -> Arc<CachedMaps> {
+        Arc::new(CachedMaps::new(Arc::new(Io::default())))
+    }
+
     pub fn order(tiles: Refresh) -> DownloadConfig {
         DownloadConfig {
             map_id: "t".into(),
@@ -445,7 +461,14 @@ pub mod tests {
         let t = test_map().await;
         let stat = Arc::new(Statistics::default());
         let job = Arc::new(
-            Downloader::new(order(Refresh::Never), t.map.clone(), 2, stat.clone()).unwrap(),
+            Downloader::new(
+                order(Refresh::Never),
+                t.map.clone(),
+                2,
+                stat.clone(),
+                no_views(),
+            )
+            .unwrap(),
         );
         assert_eq!(run(&job).await, RunEnd::Done);
         let got = job.stat();
@@ -463,8 +486,9 @@ pub mod tests {
                 .is_some_and(|tile| tile.s == 4)
         );
 
-        let again =
-            Arc::new(Downloader::new(order(Refresh::Never), t.map.clone(), 2, stat).unwrap());
+        let again = Arc::new(
+            Downloader::new(order(Refresh::Never), t.map.clone(), 2, stat, no_views()).unwrap(),
+        );
         assert_eq!(run(&again).await, RunEnd::Done);
         assert_eq!(again.stat().skip, 4);
         assert_eq!(t.requests.load(Ordering::Relaxed), 4);
@@ -479,7 +503,8 @@ pub mod tests {
             delay: 60_000,
             ..JobNetwork::default()
         });
-        let job = Arc::new(Downloader::new(config, t.map.clone(), 1, stat.clone()).unwrap());
+        let job =
+            Arc::new(Downloader::new(config, t.map.clone(), 1, stat.clone(), no_views()).unwrap());
         let stop = CancellationToken::new();
         let running = tokio::spawn(job.clone().run(
             stop.clone(),
