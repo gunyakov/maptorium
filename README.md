@@ -36,6 +36,7 @@ What a user may do:
 | Own POI set | yes | yes |
 | Map settings (cache folder, API key), network mode, GPS service and recording, saving styles | — | yes |
 | Download jobs (`/job/*`) | — | yes |
+| Browse the server's folders to pick a cache folder (`/fs/*`) | — | yes |
 | Add and remove users | — | yes |
 
 Without a login only the UI's files and tiles answer (other programs may read tiles, as before).
@@ -93,6 +94,7 @@ Mirrors the Node server, file for file:
 | — (new) | `src/users.rs` (`UsersHandler`), `src/routes/auth.rs`, `src/routes/poi.rs` |
 | `helpers/cachedMaps.ts`, `routes/map.ts` | `src/cached_map.rs` (`CachedMaps`), `src/routes/map.rs` |
 | `src/jobmanager.ts`, `src/downloader.ts`, `helpers/tilesList.ts`, `routes/job.ts` | `src/job_manager.rs` (`JobManager`), `src/downloader.rs` (`Downloader`), `src/tiles_list.rs`, `src/routes/job.rs` |
+| `routes/fs.ts` | `src/routes/fs.rs` (folders only) |
 | `src/userStyles.ts`, `routes/userStyles.ts` | `src/user_styles.rs`, `src/routes/user_styles.rs` |
 | `gps/gps.ts`, `gps/gps_core.ts`, `gps/gps_tcp.ts`, `routes/gps.ts` | `src/gps/mod.rs`, `src/gps/gps_core.rs`, `src/gps/gps_tcp.rs`, `src/routes/gps.rs` |
 
@@ -100,8 +102,8 @@ Mirrors the Node server, file for file:
 
 Done: tray, settings, Lua maps, tile cache and download modes, `/core/*`, Socket.IO keep-alive and stats,
 GPS over TCP from maptorium-gps-gate (`/gps/*`, route recording in `app.db`), saved user styles (`/userStyles`),
-users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download jobs (`/job/*`), cached-map view (`/map/cached/poi`).
-To do: map generation jobs, proxy/tor, file dialog API, styles, contour lines.
+users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download jobs (`/job/*`), cached-map view (`/map/cached/poi`), folder picker (`/fs/*`).
+To do: map generation jobs, proxy/tor, styles, contour lines.
 
 GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
 Serial ports and other sources belong to maptorium-gps-gate.

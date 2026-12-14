@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod core;
+pub mod fs;
 pub mod gps;
 pub mod job;
 pub mod map;
@@ -35,8 +36,13 @@ pub fn router(server: Arc<Server>) -> Router {
             auth::CurrentUser,
             _,
         >(server.clone()));
+    // The server's disks are for the admin alone.
+    let admin = Router::new()
+        .nest("/fs", fs::router())
+        .route_layer(axum::middleware::from_extractor_with_state::<auth::Admin, _>(server.clone()));
     Router::new()
         .nest("/tile", tile::router())
+        .merge(admin)
         .merge(logged_in)
         .nest("/auth", auth::router())
         .nest("/poi", poi::router())
