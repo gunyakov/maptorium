@@ -19,6 +19,7 @@ mod statistics;
 #[cfg(any(target_os = "linux", windows))]
 mod tray;
 mod user_styles;
+mod users;
 
 use crate::config::{Paths, UserConfigStore};
 use crate::server::Server;

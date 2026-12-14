@@ -3,8 +3,10 @@
 //!
 //! Every JSON answer has the shape `{ result, message?, data? }`.
 
+pub mod auth;
 pub mod core;
 pub mod gps;
+pub mod poi;
 pub mod tile;
 pub mod user_styles;
 
@@ -24,6 +26,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .nest("/core", core::router())
         .nest("/gps", gps::router())
         .nest("/userStyles", user_styles::router())
+        .nest("/auth", auth::router())
+        .nest("/poi", poi::router())
         .fallback_service(ui)
         .with_state(server)
 }
@@ -87,6 +91,41 @@ pub mod testing {
             .await
             .unwrap();
         (status, bytes.to_vec())
+    }
+
+    /// A request with an optional session cookie. Answers the status, the
+    /// JSON body and the session cookie the answer sets, if any.
+    pub async fn call_with(
+        server: &Arc<Server>,
+        method: &str,
+        uri: &str,
+        body: Value,
+        session: Option<&str>,
+    ) -> (StatusCode, Value, Option<String>) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = session {
+            request = request.header(
+                header::COOKIE,
+                format!("theme=dark; maptorium_session={token}"),
+            );
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        let response = router(server.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("maptorium_session="))
+            .map(|v| v.split(';').next().unwrap_or_default().to_owned());
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, json, cookie)
     }
 
     pub async fn call_json(server: &Arc<Server>, method: &str, uri: &str, body: Value) -> Value {

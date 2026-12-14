@@ -10,6 +10,7 @@ use crate::maps::Maps;
 use crate::poi::PoiHandler;
 use crate::statistics::Statistics;
 use crate::user_styles::UserStylesHandler;
+use crate::users::UsersHandler;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -23,6 +24,7 @@ pub struct Server {
     pub poi: Arc<PoiHandler>,
     pub gps: Gps,
     pub user_styles: UserStylesHandler,
+    pub users: Arc<UsersHandler>,
     maps: RwLock<Arc<Maps>>,
     tile_storage: Arc<TileStorage>,
     http: HttpEngine,
@@ -43,7 +45,8 @@ impl Server {
             user_config,
             stat: Statistics::default(),
             gps: Gps::new(poi.clone(), io.clone()),
-            user_styles: UserStylesHandler::new(app_db),
+            user_styles: UserStylesHandler::new(app_db.clone()),
+            users: Arc::new(UsersHandler::new(app_db)),
             io,
             poi,
             maps: RwLock::new(Arc::new(Maps::default())),
