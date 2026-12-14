@@ -1,15 +1,41 @@
-//! Socket.IO channel to the web UI (src/io.ts): answers its keep-alive `ping`
-//! and pushes download statistics (`stat`) whenever they change.
+//! Socket.IO channel to the web UI (src/io.ts): answers its keep-alive `ping`,
+//! pushes download statistics (`stat`) when they change, and GPS events.
 
 use crate::server::Server;
+use serde::Serialize;
+use serde_json::json;
 use socketioxide::SocketIo;
 use socketioxide::extract::SocketRef;
 use socketioxide::layer::SocketIoLayer;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 const STAT_EVERY: Duration = Duration::from_millis(200);
+
+/// Sends events to every connected UI. Silent until the server is listening.
+#[derive(Default)]
+pub struct Io {
+    socket: OnceLock<SocketIo>,
+}
+
+impl Io {
+    pub async fn send_gps(&self, lat: f64, lng: f64, dir: f64) {
+        self.emit("gps.now", &json!({ "lat": lat, "lng": lng, "dir": dir }))
+            .await;
+    }
+
+    pub async fn send_route_point(&self, lat: f64, lng: f64) {
+        self.emit("gps.routepoint", &json!({ "lat": lat, "lng": lng }))
+            .await;
+    }
+
+    async fn emit(&self, event: &'static str, data: &impl Serialize) {
+        if let Some(io) = self.socket.get() {
+            let _ = io.emit(event, data).await;
+        }
+    }
+}
 
 pub fn layer(server: Arc<Server>, shutdown: CancellationToken) -> SocketIoLayer {
     let (layer, io) = SocketIo::new_layer();
@@ -19,11 +45,12 @@ pub fn layer(server: Arc<Server>, shutdown: CancellationToken) -> SocketIoLayer 
             let _ = socket.emit("pong", &());
         });
     });
-    tokio::spawn(send_stat(io, server, shutdown));
+    let _ = server.io.socket.set(io);
+    tokio::spawn(send_stat(server, shutdown));
     layer
 }
 
-async fn send_stat(io: SocketIo, server: Arc<Server>, shutdown: CancellationToken) {
+async fn send_stat(server: Arc<Server>, shutdown: CancellationToken) {
     let mut stat_old = None;
     loop {
         tokio::select! {
@@ -32,7 +59,7 @@ async fn send_stat(io: SocketIo, server: Arc<Server>, shutdown: CancellationToke
         }
         let stat = server.stat.snapshot();
         if stat_old.as_ref() != Some(&stat) {
-            let _ = io.emit("stat", &stat).await;
+            server.io.emit("stat", &stat).await;
             stat_old = Some(stat);
         }
     }

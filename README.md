@@ -52,9 +52,16 @@ Mirrors the Node server, file for file:
 | `src/http-engine.ts` | `src/http_engine.rs` |
 | `routes/tile.ts`, `routes/core.ts` | `src/routes/tile.rs`, `src/routes/core.rs` |
 | `src/io.ts`, `src/statistics.ts`, `src/enum.ts` | `src/io.rs`, `src/statistics.rs`, `src/enums.rs` |
+| `src/appDatabase.ts`, `DB/queries.ts` | `src/app_database.rs`, `src/db/queries.rs` |
+| `src/poi.ts` (`POIHandler`, route part) | `src/poi.rs` (`PoiHandler`) |
+| `src/userStyles.ts`, `routes/userStyles.ts` | `src/user_styles.rs`, `src/routes/user_styles.rs` |
+| `gps/gps.ts`, `gps/gps_core.ts`, `gps/gps_tcp.ts`, `routes/gps.ts` | `src/gps/mod.rs`, `src/gps/gps_core.rs`, `src/gps/gps_tcp.rs`, `src/routes/gps.rs` |
 
 ## Status
 
-Done: tray, settings, Lua maps, tile cache and download modes, `/core/*`, Socket.IO keep-alive and stats.
-To do: GPS (from maptorium-gps-gate over TCP), POI and routes (`app.db`), jobs (download/generate),
-cached-map view, file dialog API, styles, contour lines.
+Done: tray, settings, Lua maps, tile cache and download modes, `/core/*`, Socket.IO keep-alive and stats,
+GPS over TCP from maptorium-gps-gate (`/gps/*`, route recording in `app.db`), saved user styles (`/userStyles`).
+To do: POI on the server, jobs (download/generate), cached-map view, file dialog API, styles, contour lines.
+
+GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
+Serial ports and other sources belong to maptorium-gps-gate.

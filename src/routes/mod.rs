@@ -4,7 +4,9 @@
 //! Every JSON answer has the shape `{ result, message?, data? }`.
 
 pub mod core;
+pub mod gps;
 pub mod tile;
+pub mod user_styles;
 
 use crate::server::Server;
 use axum::{Json, Router};
@@ -20,6 +22,8 @@ pub fn router(server: Arc<Server>) -> Router {
     Router::new()
         .nest("/tile", tile::router())
         .nest("/core", core::router())
+        .nest("/gps", gps::router())
+        .nest("/userStyles", user_styles::router())
         .fallback_service(ui)
         .with_state(server)
 }
@@ -98,7 +102,7 @@ pub mod testing {
             (status, bytes),
             (StatusCode::OK, b"<html>ui</html>".to_vec())
         );
-        let (status, _) = call(&f.server, "GET", "/gps/list", Value::Null).await;
+        let (status, _) = call(&f.server, "GET", "/job/list", Value::Null).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

@@ -18,9 +18,9 @@
     "poiManager": false,
     "units": "nmile",
     "gpsServer": {
-        "type": "httpFOS",
-        "host": "",
-        "port": "",
+        "type": "tcp",
+        "host": "127.0.0.1",
+        "port": 2947,
         "device": ""
     },
     "apiKeys": {

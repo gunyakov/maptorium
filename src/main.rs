@@ -3,18 +3,22 @@
 
 //! Maptorium: offline map tile server with a web UI, sitting in the tray.
 
+mod app_database;
 mod config;
 mod db;
 mod enums;
+mod gps;
 mod http_engine;
 mod io;
 mod map;
 mod maps;
+mod poi;
 mod routes;
 mod server;
 mod statistics;
 #[cfg(any(target_os = "linux", windows))]
 mod tray;
+mod user_styles;
 
 use crate::config::{Paths, UserConfigStore};
 use crate::server::Server;
@@ -74,8 +78,8 @@ fn run() -> Result<(), String> {
     let server = Arc::new(Server::new(paths, &config, user_config)?);
 
     let runtime = Runtime::new().map_err(|e| e.to_string())?;
-    // Map scripts build their HTTP client inside the runtime.
-    runtime.block_on(async { server.reload_maps() });
+    // Map scripts and the GPS service need the runtime to start.
+    runtime.block_on(async { server.prepare() });
     let shutdown = CancellationToken::new();
     let bind = config.service.bind();
     let serving = runtime.spawn(serve(bind, server.clone(), shutdown.clone()));

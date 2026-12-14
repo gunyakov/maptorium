@@ -38,6 +38,9 @@ async fn post_default(
     {
         return answer("error", message);
     }
+    if let Some(gps_server) = body.get("gpsServer") {
+        server.gps.config(gps_server);
+    }
     match server.user_config.set_def_config_many(body) {
         Ok(()) => answer("success", "request.core.default.updated"),
         Err(e) => {

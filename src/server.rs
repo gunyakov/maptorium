@@ -1,10 +1,15 @@
 //! The HTTP + Socket.IO server (server.ts) and the state its routes share.
 
+use crate::app_database::AppDatabase;
 use crate::config::{Paths, ServerConfig, UserConfigStore};
 use crate::db::TileStorage;
+use crate::gps::Gps;
 use crate::http_engine::HttpEngine;
+use crate::io::Io;
 use crate::maps::Maps;
+use crate::poi::PoiHandler;
 use crate::statistics::Statistics;
+use crate::user_styles::UserStylesHandler;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -14,6 +19,10 @@ pub struct Server {
     pub paths: Paths,
     pub user_config: UserConfigStore,
     pub stat: Statistics,
+    pub io: Arc<Io>,
+    pub poi: Arc<PoiHandler>,
+    pub gps: Gps,
+    pub user_styles: UserStylesHandler,
     maps: RwLock<Arc<Maps>>,
     tile_storage: Arc<TileStorage>,
     http: HttpEngine,
@@ -26,10 +35,17 @@ impl Server {
         user_config: UserConfigStore,
     ) -> Result<Self, String> {
         let open_time = Duration::from_secs(config.db.open_time);
+        let app_db = Arc::new(AppDatabase::open(&paths.data)?);
+        let io = Arc::new(Io::default());
+        let poi = Arc::new(PoiHandler::new(app_db.clone(), io.clone()));
         Ok(Self {
             paths,
             user_config,
             stat: Statistics::default(),
+            gps: Gps::new(poi.clone(), io.clone()),
+            user_styles: UserStylesHandler::new(app_db),
+            io,
+            poi,
             maps: RwLock::new(Arc::new(Maps::default())),
             tile_storage: Arc::new(TileStorage::new(config.db.read_only, open_time)),
             http: HttpEngine::new(config)?,
@@ -38,6 +54,13 @@ impl Server {
 
     pub fn maps(&self) -> Arc<Maps> {
         self.maps.read().expect("maps lock").clone()
+    }
+
+    /// Applies the user config at start (prepareConfig): maps, then GPS.
+    /// Needs the tokio runtime: GPS may start its service.
+    pub fn prepare(&self) {
+        self.reload_maps();
+        self.gps.apply_user_config(&self.user_config.user_config());
     }
 
     /// Reads the maps folder again; requests in progress finish with the old maps.
