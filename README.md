@@ -34,7 +34,7 @@ What a user may do:
 |---|---|---|
 | Switch maps and layers, apply saved styles, see GPS and routes | yes | yes |
 | Own POI set | yes | yes |
-| Map settings (cache folder, API key), network mode, GPS service and recording, saving styles | — | yes |
+| Map settings (cache folder, API key), network mode, server proxy, GPS service and recording, saving styles | — | yes |
 | Download and generate jobs (`/job/*`) | — | yes |
 | Browse the server's folders to pick a cache folder (`/fs/*`) | — | yes |
 | Add and remove users | — | yes |
@@ -52,9 +52,12 @@ delay and proxy.
 
 ## Proxy and Tor
 
-`network.proxy` in `server.json` carries every request to tile sources (map browsing,
-download jobs, map scripts). Change it with the server stopped; a wrong entry stops the
-start with the reason.
+The server's proxy carries every request to tile sources (map browsing, download jobs,
+map scripts). An admin sets it in *File → Preferences → Server proxy*: it is checked,
+saved to `server.json` → `network.proxy` and used at once, no restart (a job already
+running with its own network settings keeps the proxy it started with). `server.json`
+may also be edited with the server stopped; a wrong entry there stops the start with the
+reason.
 
 ```json
 "proxy": {

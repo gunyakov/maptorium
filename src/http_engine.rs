@@ -5,7 +5,7 @@
 use crate::config::ServerConfig;
 use crate::proxy::{Proxy, Tor};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 /// Outcome of one request. `code` is 0 when no answer came at all.
@@ -21,9 +21,15 @@ impl HttpResponse {
     }
 }
 
-/// Cheap to clone: clones share one connection pool.
+/// Cheap to clone: clones share one client, so a proxy change reaches all of them.
 #[derive(Clone)]
 pub struct HttpEngine {
+    current: Arc<RwLock<Client>>,
+}
+
+/// One reqwest client and what it was built with.
+#[derive(Clone)]
+struct Client {
     client: reqwest::Client,
     user_agent: String,
     /// Milliseconds.
@@ -41,7 +47,26 @@ impl HttpEngine {
             .proxy()
             .map_err(|e| format!("server.json, network.proxy: {e}"))?;
         let tor = settings.tor().map(Arc::new);
-        Self::build(&request.user_agent, request.timeout, proxy, tor)
+        Client::build(&request.user_agent, request.timeout, proxy, tor).map(Self::of)
+    }
+
+    fn of(client: Client) -> Self {
+        Self {
+            current: Arc::new(RwLock::new(client)),
+        }
+    }
+
+    fn client(&self) -> Client {
+        self.current.read().expect("http client lock").clone()
+    }
+
+    /// Requests from now on go through `proxy` (none: straight), Tor asked on a 403
+    /// when `tor` is given. Clients made by [`Self::tuned`] keep theirs.
+    pub fn set_proxy(&self, proxy: Option<Proxy>, tor: Option<Tor>) -> Result<(), String> {
+        let now = self.client();
+        let next = Client::build(&now.user_agent, now.timeout, proxy, tor.map(Arc::new))?;
+        *self.current.write().expect("http client lock") = next;
+        Ok(())
     }
 
     /// A client of its own with another user agent, timeout (milliseconds)
@@ -53,18 +78,58 @@ impl HttpEngine {
         timeout: u64,
         proxy: Option<&Proxy>,
     ) -> Result<Self, String> {
+        let now = self.client();
         let user_agent = match user_agent.trim() {
-            "" => &self.user_agent,
+            "" => now.user_agent.as_str(),
             given => given,
         };
-        let timeout = if timeout == 0 { self.timeout } else { timeout };
+        let timeout = if timeout == 0 { now.timeout } else { timeout };
         let (proxy, tor) = match proxy {
             Some(own) => (Some(own.clone()), None),
-            None => (self.proxy.clone(), self.tor.clone()),
+            None => (now.proxy.clone(), now.tor.clone()),
         };
-        Self::build(user_agent, timeout, proxy, tor)
+        Client::build(user_agent, timeout, proxy, tor).map(Self::of)
     }
 
+    pub async fn get(&self, url: &str, headers: &BTreeMap<String, String>) -> HttpResponse {
+        let now = self.client();
+        let mut request = now.client.get(url);
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let answer = match request.send().await {
+            Ok(answer) => answer,
+            Err(e) => {
+                log::warn!("{url}: {e}");
+                return HttpResponse {
+                    code: 0,
+                    response: Vec::new(),
+                };
+            }
+        };
+        let code = answer.status().as_u16();
+        if code == 403
+            && let Some(tor) = &now.tor
+        {
+            tor.new_identity().await;
+        }
+        match answer.bytes().await {
+            Ok(body) => HttpResponse {
+                code,
+                response: body.to_vec(),
+            },
+            Err(e) => {
+                log::warn!("{url}: {e}");
+                HttpResponse {
+                    code: 0,
+                    response: Vec::new(),
+                }
+            }
+        }
+    }
+}
+
+impl Client {
     fn build(
         user_agent: &str,
         timeout: u64,
@@ -85,42 +150,6 @@ impl HttpEngine {
             proxy,
             tor,
         })
-    }
-
-    pub async fn get(&self, url: &str, headers: &BTreeMap<String, String>) -> HttpResponse {
-        let mut request = self.client.get(url);
-        for (name, value) in headers {
-            request = request.header(name, value);
-        }
-        let answer = match request.send().await {
-            Ok(answer) => answer,
-            Err(e) => {
-                log::warn!("{url}: {e}");
-                return HttpResponse {
-                    code: 0,
-                    response: Vec::new(),
-                };
-            }
-        };
-        let code = answer.status().as_u16();
-        if code == 403
-            && let Some(tor) = &self.tor
-        {
-            tor.new_identity().await;
-        }
-        match answer.bytes().await {
-            Ok(body) => HttpResponse {
-                code,
-                response: body.to_vec(),
-            },
-            Err(e) => {
-                log::warn!("{url}: {e}");
-                HttpResponse {
-                    code: 0,
-                    response: Vec::new(),
-                }
-            }
-        }
     }
 }
 
@@ -202,6 +231,40 @@ mod tests {
         assert_eq!(
             server_seen.recv().await.unwrap(),
             "GET http://tiles.invalid/7/8/9 HTTP/1.1"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proxy_change_reaches_every_clone_but_not_a_tuned_client() {
+        let (first_port, mut first_seen) = fake_proxy("200 OK").await;
+        let (next_port, mut next_seen) = fake_proxy("200 OK").await;
+        let engine = engine_via(first_port);
+        let clone = engine.clone();
+        let tuned = engine.tuned("agent", 0, None).unwrap();
+        let next = settings("http", "127.0.0.1", next_port).proxy().unwrap();
+        engine.set_proxy(next, None).unwrap();
+
+        assert_eq!(
+            clone
+                .get("http://tiles.invalid/1", &BTreeMap::new())
+                .await
+                .code,
+            200
+        );
+        assert_eq!(
+            next_seen.recv().await.unwrap(),
+            "GET http://tiles.invalid/1 HTTP/1.1"
+        );
+        assert_eq!(
+            tuned
+                .get("http://tiles.invalid/2", &BTreeMap::new())
+                .await
+                .code,
+            200
+        );
+        assert_eq!(
+            first_seen.recv().await.unwrap(),
+            "GET http://tiles.invalid/2 HTTP/1.1"
         );
     }
 

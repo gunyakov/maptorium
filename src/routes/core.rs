@@ -3,8 +3,10 @@
 use super::auth::Admin;
 use super::{Shared, answer, data};
 use crate::enums::DownloadMode;
-use crate::server::Server;
+use crate::proxy::{ProxyError, ProxySettings};
+use crate::server::{Server, SetProxyError};
 use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -19,6 +21,7 @@ pub fn router() -> Router<Arc<Server>> {
         .route("/maps", get(maps))
         .route("/map-storage", post(map_storage))
         .route("/mode", post(mode))
+        .route("/proxy", get(get_proxy).post(post_proxy))
 }
 
 async fn updates(State(server): Shared) -> Json<Value> {
@@ -115,6 +118,38 @@ async fn map_storage(State(server): Shared, _: Admin, Json(body): Json<MapStorag
     }
 }
 
+async fn get_proxy(State(server): Shared, _: Admin) -> Json<Value> {
+    data(server.proxy_settings())
+}
+
+/// The server's proxy for every download, saved in server.json; no restart needed.
+async fn post_proxy(
+    State(server): Shared,
+    _: Admin,
+    body: Result<Json<ProxySettings>, JsonRejection>,
+) -> Json<Value> {
+    let Ok(Json(settings)) = body else {
+        return answer("error", "request.core.proxy.body_invalid");
+    };
+    match server.set_proxy(settings) {
+        Ok(()) => answer("success", "request.core.proxy.updated"),
+        Err(SetProxyError::Invalid(reason)) => answer("error", proxy_error_key(reason)),
+        Err(SetProxyError::Save(e)) => {
+            log::warn!("server config: {e}");
+            answer("error", "request.core.proxy.save_failed")
+        }
+    }
+}
+
+fn proxy_error_key(reason: ProxyError) -> &'static str {
+    match reason {
+        ProxyError::Protocol => "request.core.proxy.protocol_invalid",
+        ProxyError::Host => "request.core.proxy.host_invalid",
+        ProxyError::Port => "request.core.proxy.port_invalid",
+        ProxyError::User => "request.core.proxy.user_invalid",
+    }
+}
+
 #[derive(Deserialize)]
 struct SetMode {
     mode: DownloadMode,
@@ -202,7 +237,7 @@ mod tests {
 
 #[cfg(test)]
 mod rights {
-    use crate::routes::testing::{call_with, fixture};
+    use crate::routes::testing::{call_json, call_with, fixture};
     use axum::http::StatusCode;
     use serde_json::{Value, json};
 
@@ -248,6 +283,51 @@ mod rights {
             Some(&user),
         )
         .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_admin_sets_the_servers_proxy_without_a_restart() {
+        let f = fixture();
+        let empty = call_json(&f.server, "GET", "/core/proxy", Value::Null).await;
+        assert_eq!(empty["data"]["enable"], false);
+
+        let mut settings = json!({
+            "enable": true,
+            "server": { "protocol": "socks", "host": "127.0.0.1", "port": 9050 },
+            "authRequired": false,
+            "auth": { "username": "", "password": "" },
+            "tor": { "enable": true, "password": "secret", "controlPort": 9051 }
+        });
+        let answer = call_json(&f.server, "POST", "/core/proxy", settings.clone()).await;
+        assert_eq!(answer["message"], "request.core.proxy.updated");
+        let read = call_json(&f.server, "GET", "/core/proxy", Value::Null).await;
+        assert_eq!(read["data"], settings);
+        let saved = crate::config::load_or_create(&crate::config::Paths::server_config(
+            &f.server.paths.data,
+        ))
+        .unwrap();
+        assert_eq!(saved.network.proxy.tor.password, "secret");
+
+        // A bad entry is named and changes nothing.
+        settings["server"]["port"] = json!(0);
+        let answer = call_json(&f.server, "POST", "/core/proxy", settings).await;
+        assert_eq!(answer["message"], "request.core.proxy.port_invalid");
+        let read = call_json(&f.server, "GET", "/core/proxy", Value::Null).await;
+        assert_eq!(read["data"]["server"]["port"], 9050);
+        let answer = call_json(&f.server, "POST", "/core/proxy", json!({ "nope": 1 })).await;
+        assert_eq!(answer["message"], "request.core.proxy.body_invalid");
+    }
+
+    #[tokio::test]
+    async fn only_admins_see_the_proxy() {
+        let f = fixture();
+        let anna = f.session("anna", false);
+        let (status, _, _) =
+            call_with(&f.server, "GET", "/core/proxy", Value::Null, Some(&anna)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) =
+            call_with(&f.server, "POST", "/core/proxy", json!({}), Some(&anna)).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 }

@@ -10,11 +10,12 @@ use crate::io::Io;
 use crate::job_manager::JobManager;
 use crate::maps::Maps;
 use crate::poi::PoiHandler;
+use crate::proxy::{ProxyError, ProxySettings};
 use crate::statistics::Statistics;
 use crate::user_styles::UserStylesHandler;
 use crate::users::UsersHandler;
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +35,15 @@ pub struct Server {
     maps: RwLock<Arc<Maps>>,
     tile_storage: Arc<TileStorage>,
     http: HttpEngine,
+    /// server.json as it is on disk.
+    config: Mutex<ServerConfig>,
+}
+
+/// Why the server's proxy was not changed.
+#[derive(Debug, PartialEq)]
+pub enum SetProxyError {
+    Invalid(ProxyError),
+    Save(String),
 }
 
 impl Server {
@@ -61,6 +71,7 @@ impl Server {
             maps: RwLock::new(Arc::new(Maps::default())),
             tile_storage: Arc::new(TileStorage::new(config.db.read_only, open_time)),
             http: HttpEngine::new(config)?,
+            config: Mutex::new(config.clone()),
         })
     }
 
@@ -73,6 +84,29 @@ impl Server {
     pub fn prepare(&self) {
         self.reload_maps();
         self.gps.apply_user_config(&self.user_config.user_config());
+    }
+
+    pub fn proxy_settings(&self) -> ProxySettings {
+        self.config
+            .lock()
+            .expect("config lock")
+            .network
+            .proxy
+            .clone()
+    }
+
+    /// Checks the settings, saves them in server.json, then sends every
+    /// request through them; jobs with an own proxy keep theirs.
+    pub fn set_proxy(&self, settings: ProxySettings) -> Result<(), SetProxyError> {
+        let proxy = settings.proxy().map_err(SetProxyError::Invalid)?;
+        let tor = settings.tor();
+        let mut config = self.config.lock().expect("config lock");
+        let mut next = config.clone();
+        next.network.proxy = settings;
+        crate::config::write_json(&Paths::server_config(&self.paths.data), &next)
+            .map_err(SetProxyError::Save)?;
+        *config = next;
+        self.http.set_proxy(proxy, tor).map_err(SetProxyError::Save)
     }
 
     /// Reads the maps folder again; requests in progress finish with the old maps.
