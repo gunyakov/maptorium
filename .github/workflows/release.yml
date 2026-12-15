@@ -1,0 +1,123 @@
+name: release
+
+# A tag v<version> builds the debs, the Windows installer and portable zip
+# and publishes them as a GitHub release; a manual run only builds them
+# (download from the run's page). The rpms are built on the openSUSE Build
+# Service from packaging/obs/publish.sh.
+#
+# The web UI comes from gunyakov/maptorium-ui (input `ui_ref`, default its
+# main branch), built once and put into every package.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      ui_ref:
+        description: "maptorium-ui branch, tag or commit"
+        default: main
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # quasar.config.ts writes to ../maptorium/public_html.
+      - uses: actions/checkout@v4
+        with:
+          path: maptorium
+      - uses: actions/checkout@v4
+        with:
+          repository: gunyakov/maptorium-ui
+          ref: ${{ inputs.ui_ref || 'main' }}
+          path: maptorium-ui
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sh maptorium/packaging/build-ui.sh maptorium-ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public_html
+          path: maptorium/public_html
+
+  linux:
+    needs: ui
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported Ubuntu keeps the glibc requirement low.
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the tag against Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: public_html
+          path: public_html
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - run: sh packaging/build-deb.sh target/release/maptorium dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.runner }}
+          path: dist/*.deb
+
+  windows:
+    needs: ui
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: public_html
+          path: public_html
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - run: sh packaging/build-windows.sh target/release/maptorium.exe dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: |
+            dist/*.exe
+            dist/*.zip
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{deb-*,windows-*}"
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" \
+            --title "Maptorium $GITHUB_REF_NAME" --generate-notes

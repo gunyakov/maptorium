@@ -37,6 +37,25 @@ They are not built into the program: the installer brings them, updates replace 
 and the user's own files in the data folder take precedence. Running from the repo, set
 `"paths": { "share": "<repo>/share", "ui": "<repo>/public_html" }` in `server.json`.
 
+## Packages
+
+| Package | Where it puts things | Made by |
+|---|---|---|
+| deb (amd64, arm64) | `/usr/bin/maptorium`, `/usr/share/maptorium/{maps,styles,fonts,public_html}`, menu entry, icons | `packaging/build-deb.sh` |
+| rpm (openSUSE, Fedora; x86_64, aarch64) | the same | openSUSE Build Service, `packaging/obs/publish.sh` |
+| Windows installer (Inno Setup) | `maptorium.exe` with `maps`, `styles`, `fonts`, `public_html` beside it, in Program Files or, without admin rights, in the user's programs; optional start with Windows | `packaging/build-windows.sh` |
+| Windows portable zip | the same folder, run from anywhere | `packaging/build-windows.sh` |
+
+Every package carries the built web UI. `packaging/build-ui.sh` builds it from a
+`maptorium-ui` checkout next to this repo into `public_html/`; every package script
+stops when it is missing. Uninstalling leaves the data folder (settings, own maps,
+tile cache) alone, and an update replaces the installed files as a whole.
+
+Release: tag `v<version>` (must match Cargo.toml) → `.github/workflows/release.yml`
+builds the UI (from `maptorium-ui` main, or `ui_ref` in a manual run), tests, and
+publishes the debs, the Windows installer and the zip as a GitHub release. The rpms:
+`packaging/build-ui.sh`, then `packaging/obs/publish.sh <osc checkout> v<version>`.
+
 ## Users
 
 On first start the UI asks for a name and password: that user is the admin and can add
@@ -223,7 +242,7 @@ users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only setting
 Map styles and fonts are files installed beside the program (see Installed files).
 Contour lines are drawn from DEM tiles (`contour` in a map script).
 A map's cache is a SAS.Planet folder or an MBTiles file.
-To do: deb, rpm and Windows packages.
+Packages: deb, rpm (OBS), Windows installer and portable zip (see Packages).
 
 GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
 Serial ports and other sources belong to maptorium-gps-gate.

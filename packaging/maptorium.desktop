@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Maptorium
+Comment=Offline map tile server with a web interface
+Exec=maptorium
+Icon=maptorium
+Terminal=false
+Categories=Utility;Geography;Network;
