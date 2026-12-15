@@ -62,6 +62,8 @@ impl Default for Db {
 #[serde(default, deny_unknown_fields)]
 pub struct Network {
     pub request: Request,
+    /// Carries every request to tile sources; a download job may name its own.
+    pub proxy: crate::proxy::ProxySettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

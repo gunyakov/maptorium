@@ -17,6 +17,7 @@ mod job_manager;
 mod map;
 mod maps;
 mod poi;
+mod proxy;
 mod routes;
 mod server;
 mod statistics;

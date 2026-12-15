@@ -10,6 +10,7 @@ use super::{Shared, answer, data};
 use crate::downloader::{DownloadConfig, Downloader, JobNetwork, Refresh};
 use crate::generator::{GenerateConfig, Generator};
 use crate::maps::lua::MapFormat;
+use crate::proxy::ProxySettings;
 use crate::server::Server;
 use crate::tiles_list::{LatLng, tiles_in_bounds};
 use axum::extract::{Path, State};
@@ -209,12 +210,6 @@ struct RequestSettings {
     delay: u64,
 }
 
-#[derive(Deserialize, Default)]
-struct ProxySettings {
-    #[serde(default)]
-    enable: bool,
-}
-
 impl TryFrom<Value> for DownloadConfig {
     type Error = &'static str;
 
@@ -357,13 +352,15 @@ fn zooms_of(zoom: &BTreeMap<String, bool>) -> Result<Vec<u32>, &'static str> {
 fn network_of(value: Value) -> Result<JobNetwork, &'static str> {
     let network: NetworkSettings =
         serde_json::from_value(value).map_err(|_| "request.job.validation.network_invalid")?;
-    if network.proxy.enable {
-        return Err("request.job.validation.proxy_unsupported");
-    }
+    let proxy = network
+        .proxy
+        .proxy()
+        .map_err(|_| "request.job.validation.proxy_invalid")?;
     Ok(JobNetwork {
         user_agent: network.request.user_agent,
         timeout: network.request.timeout,
         delay: network.request.delay,
+        proxy,
     })
 }
 
@@ -470,8 +467,41 @@ mod tests {
                 b["customNetworkConfig"] = json!(true);
                 b["network"] = json!({ "proxy": { "enable": true } });
             }),
-            "request.job.validation.proxy_unsupported"
+            "request.job.validation.proxy_invalid"
         );
+    }
+
+    #[test]
+    fn a_job_may_name_its_own_proxy() {
+        let mut body = order();
+        body["customNetworkConfig"] = json!(true);
+        // As the UI's job dialog sends it.
+        body["network"] = json!({
+            "state": "enable",
+            "request": { "userAgent": "", "timeout": 30000, "delay": 0 },
+            "banTimeMode": false,
+            "proxy": {
+                "enable": true,
+                "server": { "protocol": "socks5", "host": "10.0.0.2", "port": 1080 },
+                "authRequired": true,
+                "auth": { "username": "me", "password": "pw" }
+            }
+        });
+        let network = DownloadConfig::try_from(body.clone())
+            .unwrap()
+            .network
+            .unwrap();
+        let mut expected = crate::proxy::tests::settings("socks5", "10.0.0.2", 1080);
+        expected.auth_required = true;
+        expected.auth.username = "me".into();
+        expected.auth.password = "pw".into();
+        assert_eq!(network.proxy, expected.proxy().unwrap());
+        assert_eq!(network.timeout, 30000);
+
+        // Proxy off: the job keeps the server's.
+        body["network"]["proxy"]["enable"] = json!(false);
+        let network = DownloadConfig::try_from(body).unwrap().network.unwrap();
+        assert_eq!(network.proxy, None);
     }
 
     fn generate_order() -> Value {

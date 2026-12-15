@@ -11,7 +11,7 @@ Data folder: `%APPDATA%\Maptorium` on Windows, `~/.config/Maptorium` on Linux
 
 | File | What |
 |---|---|
-| `server.json` | sections of the old `config.ts`: `service` (host, port, threads per download job), `db` (ReadOnly, OpenTime), `network.request` (userAgent, timeout); plus `paths` (ui, maps, storage) |
+| `server.json` | sections of the old `config.ts`: `service` (host, port, threads per download job), `db` (ReadOnly, OpenTime), `network.request` (userAgent, timeout), `network.proxy` (see Proxy and Tor); plus `paths` (ui, maps, storage) |
 | `settings.json` | the web UI's settings (`/core/default`) |
 | `maps/*.lua` | one map per file; written on first start, then yours to edit |
 | `storage/` | tile cache of maps without their own folder |
@@ -47,7 +47,34 @@ Right-click a polygon → *Download*: the job fetches every tile the polygon tou
 chosen zooms (`service.threads` at a time), skips cached ones unless told to overwrite them
 (all, or those stored before a date). Jobs run one after another; the job manager (View menu)
 shows progress and starts, stops, moves and deletes them. The queue lives in memory:
-a restart empties it. A proxy per job is not ported yet.
+a restart empties it. On the *Network* tab a job may get its own user agent, timeout,
+delay and proxy.
+
+## Proxy and Tor
+
+`network.proxy` in `server.json` carries every request to tile sources (map browsing,
+download jobs, map scripts). Change it with the server stopped; a wrong entry stops the
+start with the reason.
+
+```json
+"proxy": {
+  "enable": true,
+  "server": { "protocol": "socks", "host": "127.0.0.1", "port": 9050 },
+  "authRequired": false,
+  "auth": { "username": "", "password": "" },
+  "tor": { "enable": true, "password": "secret", "controlPort": 9051 }
+}
+```
+
+`protocol`: `http`, `https`, `socks` (SOCKS5, names resolved by the proxy: use it for
+Tor), `socks5` (names resolved here), `socks4`, `socks4a`. With `tor.enable`, a 403 from a
+source asks Tor on the proxy's host for a new exit (`SIGNAL NEWNYM`, at most once in
+10 s); `tor.password` is the plain password whose hash is `HashedControlPassword` in
+torrc (the old server sent the hash itself, which Tor refuses).
+
+A download job with its own proxy (job dialog → *Network* → *Custom network settings* →
+*Own proxy*) uses that one instead, without Tor; with the box off it keeps the server's.
+The old server's start-up check of the outside IP (2ip.ru) is not ported.
 
 ## Generate jobs
 
@@ -98,6 +125,7 @@ Mirrors the Node server, file for file:
 | `src/map.ts` (`MapHandler`) | `src/map.rs` (`MapHandler`) |
 | `maps/index.ts`, `maps/*.ts` | `src/maps/mod.rs`, `src/maps/lua.rs` + `maps/*.lua` |
 | `src/http-engine.ts` | `src/http_engine.rs` |
+| `src/tor.ts`, proxy part of `src/http-engine.ts` | `src/proxy.rs` |
 | `routes/tile.ts`, `routes/core.ts` | `src/routes/tile.rs`, `src/routes/core.rs` |
 | `src/io.ts`, `src/statistics.ts`, `src/enum.ts` | `src/io.rs`, `src/statistics.rs`, `src/enums.rs` |
 | `src/appDatabase.ts`, `DB/queries.ts` | `src/app_database.rs`, `src/db/queries.rs` |
@@ -114,7 +142,7 @@ Mirrors the Node server, file for file:
 Done: tray, settings, Lua maps, tile cache and download modes, `/core/*`, Socket.IO keep-alive and stats,
 GPS over TCP from maptorium-gps-gate (`/gps/*`, route recording in `app.db`), saved user styles (`/userStyles`),
 users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download and generate jobs (`/job/*`), cached-map view (`/map/cached/poi`), folder picker (`/fs/*`).
-To do: proxy/tor, styles, contour lines.
+To do: styles, contour lines.
 
 GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
 Serial ports and other sources belong to maptorium-gps-gate.

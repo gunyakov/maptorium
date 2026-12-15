@@ -8,6 +8,7 @@ use crate::cached_map::{CachedMaps, TileInCache};
 use crate::http_engine::HttpEngine;
 use crate::io::Io;
 use crate::map::MapHandler;
+use crate::proxy::Proxy;
 use crate::statistics::Statistics;
 use crate::tiles_list::{LatLng, TileXYZ, tile_list_by_polygon};
 use serde::Serialize;
@@ -59,6 +60,8 @@ pub struct JobNetwork {
     pub timeout: u64,
     /// Milliseconds each thread waits before each download.
     pub delay: u64,
+    /// `None`: the server's proxy, if it has one.
+    pub proxy: Option<Proxy>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -161,7 +164,9 @@ impl Downloader {
     ) -> Result<Self, String> {
         let network = config.network.clone().unwrap_or_default();
         let http = match &config.network {
-            Some(own) => map.http().tuned(&own.user_agent, own.timeout)?,
+            Some(own) => map
+                .http()
+                .tuned(&own.user_agent, own.timeout, own.proxy.as_ref())?,
             None => map.http().clone(),
         };
         Ok(Self {
