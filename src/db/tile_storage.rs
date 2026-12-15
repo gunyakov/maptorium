@@ -328,6 +328,7 @@ mod tests {
 
         tiles.insert(3, 5, 6, &root, b"", 0).unwrap();
         assert_eq!(tiles.get_tile(3, 5, 6, &root, true).unwrap().unwrap().s, 0);
+        drop(tiles);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -351,6 +352,7 @@ mod tests {
         let files: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
         assert_eq!(files.len(), 1);
         assert!(file.is_file());
+        drop(tiles);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -365,6 +367,7 @@ mod tests {
         assert!(reader.insert(2, 1, 1, &file, b"new", 0).unwrap());
         let again = reader.get_tile(2, 1, 1, &file, true).unwrap().unwrap();
         assert_eq!(again.b, Some(b"tile".to_vec()));
+        drop(reader);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -375,6 +378,7 @@ mod tests {
         tiles.insert(1, 1, 1, &root, b"x", 0).unwrap();
         tiles.get_db(2, 3, 3, &root, true).unwrap();
         assert_eq!(tiles.arr_db.lock().unwrap().len(), 1);
+        drop(tiles);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -76,6 +76,8 @@ mod tests {
             .unwrap();
         assert_eq!(name, "old");
         assert!(!dir.join(LEGACY_POI_DB_NAME).exists());
+        // Windows cannot delete a file that is still open.
+        drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
