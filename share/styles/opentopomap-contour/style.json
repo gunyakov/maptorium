@@ -6,16 +6,48 @@
       "source": "opentopomapcontour",
       "source-layer": "contours",
       "paint": {
-        "line-color": "rgba(196,87,0,0.7)",
+        "line-color": "rgba(176,80,0,0.8)",
         "line-width": [
-          "match",
+          "interpolate",
           [
-            "get",
-            "level"
+            "linear"
           ],
-          1,
-          0.6,
-          0.2
+          [
+            "zoom"
+          ],
+          10,
+          [
+            "match",
+            [
+              "get",
+              "level"
+            ],
+            1,
+            0.8,
+            0.4
+          ],
+          14,
+          [
+            "match",
+            [
+              "get",
+              "level"
+            ],
+            1,
+            1.6,
+            0.8
+          ],
+          17,
+          [
+            "match",
+            [
+              "get",
+              "level"
+            ],
+            1,
+            2.4,
+            1.2
+          ]
         ]
       }
     },
@@ -46,8 +78,8 @@
       "layout": {
         "symbol-placement": "line",
         "symbol-spacing": 200,
-        "text-max-angle": 120,
-        "text-keep-upright": false,
+        "text-max-angle": 30,
+        "text-keep-upright": true,
         "text-field": "{ele}",
         "text-size": [
           "step",
@@ -72,11 +104,12 @@
         ],
         "text-font": [
           "Roboto Regular"
-        ]
+        ],
+        "text-padding": 4
       },
       "paint": {
-        "text-color": "#bc7e55",
-        "text-halo-color": "rgba(255, 255, 255, 0.5)",
+        "text-color": "#9a5a2e",
+        "text-halo-color": "rgba(255,255,255,0.85)",
         "text-halo-width": 1.5
       }
     }
