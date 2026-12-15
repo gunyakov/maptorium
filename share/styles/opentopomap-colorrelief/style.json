@@ -1,0 +1,38 @@
+{
+  "layers": [
+    {
+      "id": "color-relief",
+      "type": "color-relief",
+      "source": "opentopomapcolorrelief",
+      "minzoom": 0,
+      "maxzoom": 7.99,
+      "paint": {
+        "color-relief-color": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "elevation"
+          ],
+          1,
+          "rgb(17,120,3)",
+          100,
+          "rgb(72,162,69)",
+          300,
+          "rgb(231,218,158)",
+          1500,
+          "rgb(161,67,0)",
+          3000,
+          "rgb(130,30,30)",
+          4000,
+          "rgb(110,110,110)",
+          5000,
+          "rgb(255,255,255)",
+          6000,
+          "rgb(255,255,255)"
+        ]
+      }
+    }
+  ]
+}

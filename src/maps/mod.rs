@@ -92,8 +92,11 @@ pub struct Maps {
 impl Maps {
     /// Loads every script. A broken script is logged and skipped, so one
     /// mistake does not take the other maps down.
+    /// `style_dirs`: where the styles the scripts name are looked for; a
+    /// name found in none of them is dropped, so the UI offers only styles it can draw.
     pub fn load(
         dir: &Path,
+        style_dirs: &[PathBuf],
         storage_root: &Path,
         tile_storage: &Arc<TileStorage>,
         http: &HttpEngine,
@@ -101,7 +104,8 @@ impl Maps {
         let mut maps = Self::default();
         for file in scripts_in(dir) {
             match lua::load_script(&file, http) {
-                Ok((info, url)) => {
+                Ok((mut info, url)) => {
+                    info.style = known_styles(&info.id, info.style, style_dirs);
                     let handler = MapHandler::new(
                         info,
                         url,
@@ -220,6 +224,25 @@ pub fn seed(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The styles that have a `<name>/style.json` in one of `dirs`, in their order.
+fn known_styles(map_id: &str, names: Vec<String>, dirs: &[PathBuf]) -> Vec<String> {
+    names
+        .into_iter()
+        .filter(|name| {
+            let one_folder =
+                !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != "..";
+            let found = one_folder
+                && dirs
+                    .iter()
+                    .any(|dir| dir.join(name).join("style.json").is_file());
+            if !found {
+                log::warn!("map {map_id}: style {name:?} not found in {dirs:?}");
+            }
+            found
+        })
+        .collect()
+}
+
 fn scripts_in(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
@@ -261,7 +284,14 @@ mod tests {
         }
         let tiles = Arc::new(TileStorage::new(false, Duration::from_secs(30)));
         let http = HttpEngine::new(&ServerConfig::default()).unwrap();
-        let maps = Maps::load(&scripts, &dir.join("storage"), &tiles, &http);
+        let installed = Path::new(env!("CARGO_MANIFEST_DIR")).join("share/styles");
+        let maps = Maps::load(
+            &scripts,
+            &[scripts.join("styles"), installed],
+            &dir.join("storage"),
+            &tiles,
+            &http,
+        );
         (Fixture { dir }, maps)
     }
 
@@ -269,6 +299,12 @@ mod tests {
     async fn every_bundled_script_loads() {
         let (_f, maps) = fixture(&[]);
         assert_eq!(maps.get_maps_info().len(), BUNDLED.len());
+        // Every style a shipped script names is installed.
+        let style_of = |id: &str| maps.get_map_handler(id).unwrap().info().style.clone();
+        assert_eq!(style_of("maptorium").len(), 9);
+        assert_eq!(style_of("maptorium_layer").len(), 9);
+        assert_eq!(style_of("arcgisvector"), ["arcgis"]);
+        assert_eq!(style_of("opentopomaphillshade"), ["opentopomap-hillshade"]);
         let hybrid = maps.get_map_handler("googlehyb").unwrap();
         assert_eq!(
             hybrid.get_url(3, 5, 6).await.unwrap(),
@@ -357,5 +393,25 @@ mod tests {
         assert_eq!(info["style"][0], "bright");
         assert!(info["storagePath"].as_str().unwrap().ends_with("mapbox"));
         assert!(info.get("storage").is_none());
+    }
+
+    #[test]
+    fn a_style_counts_when_one_of_the_folders_has_it() {
+        let dir = std::env::temp_dir().join(format!("maptorium-styles-{}", fastrand::u64(..)));
+        let _cleanup = Fixture { dir: dir.clone() };
+        let (own, installed) = (dir.join("own"), dir.join("installed"));
+        for (root, name) in [(&own, "mine"), (&installed, "bright")] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("style.json"), "{}").unwrap();
+        }
+        // A folder without style.json is no style.
+        std::fs::create_dir_all(installed.join("empty")).unwrap();
+        let names = ["bright", "gone", "mine", "empty", "../installed/bright", ""]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            known_styles("m", names, &[own, installed]),
+            ["bright", "mine"]
+        );
     }
 }

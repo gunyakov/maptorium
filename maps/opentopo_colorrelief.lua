@@ -9,4 +9,5 @@ return {
   encoding = "none",
   storage = "OpenTopoMap_ColorRelief",
   url = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp",
+  style = { "opentopomap-colorrelief" },
 }

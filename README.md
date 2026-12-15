@@ -11,14 +11,29 @@ Data folder: `%APPDATA%\Maptorium` on Windows, `~/.config/Maptorium` on Linux
 
 | File | What |
 |---|---|
-| `server.json` | sections of the old `config.ts`: `service` (host, port, threads per download job), `db` (ReadOnly, OpenTime), `network.request` (userAgent, timeout), `network.proxy` (see Proxy and Tor); plus `paths` (ui, maps, storage) |
+| `server.json` | sections of the old `config.ts`: `service` (host, port, threads per download job), `db` (ReadOnly, OpenTime), `network.request` (userAgent, timeout), `network.proxy` (see Proxy and Tor); plus `paths` (ui, maps, storage, share) |
 | `settings.json` | the web UI's settings (`/core/default`) |
 | `maps/*.lua` | one map per file; written on first start, then yours to edit |
+| `maps/styles/<name>/` | your own map styles; one with an installed style's name replaces it |
+| `fonts/` | your own label fonts, looked up before the installed ones |
 | `storage/` | tile cache of maps without their own folder |
 | `app.db` | users, their POI sets, recorded GPS routes, saved styles (the old `POI.db3` is renamed) |
 
-The built web UI (`maptorium-ui`, `quasar build`) goes into `public_html`
-next to the executable, or wherever `server.json` → `paths.ui` points.
+## Installed files
+
+The package puts read-only files in one folder, `paths.share`: `/usr/share/maptorium` for
+the deb and rpm (found as `../share/maptorium` from `/usr/bin/maptorium`), the program
+folder for the Windows installer (next to the exe; also for a portable copy).
+
+| In `share` | What | From |
+|---|---|---|
+| `styles/<name>/` | map styles: `style.json` and its sprites | `share/styles` in this repo |
+| `fonts/` | label fonts (glyph `.pbf` per font and range) | `share/fonts` in this repo |
+| `public_html/` | the built web UI (default for `paths.ui`) | `maptorium-ui`, `quasar build` |
+
+They are not built into the program: the installer brings them, updates replace them,
+and the user's own files in the data folder take precedence. Running from the repo, set
+`"paths": { "share": "<repo>/share", "ui": "<repo>/public_html" }` in `server.json`.
 
 ## Users
 
@@ -116,6 +131,13 @@ return {
 `cache(name, seconds, fill)` (keeps a value, e.g. a token) and `now()`.
 Scripts get no file or process access. Tray → *Reload maps* applies changes.
 
+`style = { "bright", "dark" }` names the MapLibre styles of a vector map (the first is
+the default; the UI lets the user switch between them). A name is a folder with a
+`style.json`, looked up in `maps/styles` of the data folder, then in the installed
+`styles`. A name found in neither is left out of the map's list, with a warning in the
+log. The UI reads them at `/json/<name>/style.json` and fonts at `/json/fonts/...`.
+To add a style: put its folder into `maps/styles`, add its name to the script, reload maps.
+
 ## Code layout
 
 Mirrors the Node server, file for file:
@@ -145,7 +167,8 @@ Mirrors the Node server, file for file:
 Done: tray, settings, Lua maps, tile cache and download modes, `/core/*`, Socket.IO keep-alive and stats,
 GPS over TCP from maptorium-gps-gate (`/gps/*`, route recording in `app.db`), saved user styles (`/userStyles`),
 users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download and generate jobs (`/job/*`), cached-map view (`/map/cached/poi`), folder picker (`/fs/*`).
-To do: styles, contour lines.
+Map styles and fonts are files installed beside the program (see Installed files).
+To do: contour lines; deb, rpm and Windows packages.
 
 GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
 Serial ports and other sources belong to maptorium-gps-gate.

@@ -9,4 +9,5 @@ return {
   encoding = "none",
   storage = "OpenTopoMap_Hillshade",
   url = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp",
+  style = { "opentopomap-hillshade" },
 }

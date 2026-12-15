@@ -9,4 +9,5 @@ return {
   encoding = "gzip",
   storage = "OpenTopoMap_Vector",
   url = "https://opentopomap.org/otm/{z}/{x}/{y}.pbf",
+  style = { "opentopomap" },
 }

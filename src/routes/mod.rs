@@ -24,6 +24,14 @@ pub type Shared = axum::extract::State<Arc<Server>>;
 pub fn router(server: Arc<Server>) -> Router {
     // The UI routes by URL hash, so a path it does not have is a real 404.
     let ui = ServeDir::new(&server.paths.ui);
+    // Map styles and label fonts at the UI's old /json paths: the user's own
+    // first, then the installed ones; other /json files are the UI's.
+    let [own_fonts, installed_fonts] = server.paths.font_dirs();
+    let fonts = ServeDir::new(own_fonts).fallback(ServeDir::new(installed_fonts));
+    let [own_styles, installed_styles] = server.paths.style_dirs();
+    let styles = ServeDir::new(own_styles).fallback(
+        ServeDir::new(installed_styles).fallback(ServeDir::new(server.paths.ui.join("json"))),
+    );
     // Logged-in users read and switch maps; changes check for an admin in
     // their handlers. Tiles stay open to other programs, as before.
     let logged_in = Router::new()
@@ -46,6 +54,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .merge(logged_in)
         .nest("/auth", auth::router())
         .nest("/poi", poi::router())
+        .nest_service("/json/fonts", fonts)
+        .nest_service("/json", styles)
         .fallback_service(ui)
         .with_state(server)
 }
@@ -108,6 +118,7 @@ pub mod testing {
         let dir = std::env::temp_dir().join(format!("maptorium-http-{}", fastrand::u64(..)));
         let mut config = ServerConfig::default();
         config.paths.ui = Some(dir.join("ui"));
+        config.paths.share = Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("share"));
         let paths = Paths::resolve(&dir, &config.paths);
         std::fs::create_dir_all(&paths.ui).unwrap();
         std::fs::write(paths.ui.join("index.html"), "<html>ui</html>").unwrap();
@@ -191,5 +202,40 @@ pub mod testing {
         );
         let (status, _) = call(&f.server, "GET", "/no/such/page", Value::Null).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn styles_and_fonts_come_from_the_users_folder_then_the_installed_one() {
+        let f = fixture();
+        let get = |uri: &'static str| call(&f.server, "GET", uri, Value::Null);
+
+        let (status, bytes) = get("/json/bright/style.json").await;
+        assert_eq!(status, StatusCode::OK);
+        let style: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            style["layers"]
+                .as_array()
+                .is_some_and(|layers| !layers.is_empty())
+        );
+        let (status, _) = get("/json/fonts/Noto%20Sans%20Regular/0-255.pbf").await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The user's own copy wins; files only the UI has still come from it.
+        let own = f.server.paths.maps.join("styles/bright");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("style.json"), r#"{"layers":[]}"#).unwrap();
+        let sprite = f.server.paths.ui.join("json/sprite");
+        std::fs::create_dir_all(&sprite).unwrap();
+        std::fs::write(sprite.join("sprite.json"), "{}").unwrap();
+        assert_eq!(get("/json/bright/style.json").await.1, br#"{"layers":[]}"#);
+        assert_eq!(
+            get("/json/sprite/sprite.json").await,
+            (StatusCode::OK, b"{}".to_vec())
+        );
+        assert_eq!(
+            get("/json/nosuch/style.json").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(get("/json/../server.json").await.0, StatusCode::NOT_FOUND);
     }
 }

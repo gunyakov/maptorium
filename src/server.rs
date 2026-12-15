@@ -113,6 +113,7 @@ impl Server {
     pub fn reload_maps(&self) {
         let maps = Maps::load(
             &self.paths.maps,
+            &self.paths.style_dirs(),
             &self.paths.storage,
             &self.tile_storage,
             &self.http,

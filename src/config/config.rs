@@ -91,6 +91,7 @@ pub struct PathsConfig {
     pub ui: Option<PathBuf>,
     pub maps: Option<PathBuf>,
     pub storage: Option<PathBuf>,
+    pub share: Option<PathBuf>,
 }
 
 /// Folders the server works with, resolved once at start.
@@ -98,7 +99,11 @@ pub struct PathsConfig {
 pub struct Paths {
     /// `%APPDATA%\Maptorium` or `~/.config/Maptorium`.
     pub data: PathBuf,
-    /// Built web UI. Default: `public_html` next to the executable.
+    /// What the package installs: map styles, fonts and the built UI.
+    /// Default: `../share/maptorium` from the executable when there is one
+    /// (deb, rpm), else the executable's folder (Windows installer, portable).
+    pub share: PathBuf,
+    /// Built web UI. Default: `public_html` in `share`.
     pub ui: PathBuf,
     /// Map scripts. Default: `maps` in the data folder.
     pub maps: PathBuf,
@@ -112,18 +117,34 @@ impl Paths {
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
             .unwrap_or_default();
+        let share = config
+            .share
+            .clone()
+            .unwrap_or_else(|| installed_share(&next_to_exe));
         Self {
             data: data.to_path_buf(),
             ui: config
                 .ui
                 .clone()
-                .unwrap_or_else(|| next_to_exe.join("public_html")),
+                .unwrap_or_else(|| share.join("public_html")),
             maps: config.maps.clone().unwrap_or_else(|| data.join("maps")),
             storage: config
                 .storage
                 .clone()
                 .unwrap_or_else(|| data.join("storage")),
+            share,
         }
+    }
+
+    /// Where map styles are looked for, the user's own first:
+    /// `styles` in the maps folder, then the installed ones.
+    pub fn style_dirs(&self) -> [PathBuf; 2] {
+        [self.maps.join("styles"), self.share.join("styles")]
+    }
+
+    /// Where label fonts are looked for: `fonts` in the data folder, then the installed ones.
+    pub fn font_dirs(&self) -> [PathBuf; 2] {
+        [self.data.join("fonts"), self.share.join("fonts")]
     }
 
     pub fn server_config(data: &Path) -> PathBuf {
@@ -133,6 +154,15 @@ impl Paths {
     pub fn user_config(&self) -> PathBuf {
         self.data.join("settings.json")
     }
+}
+
+/// `/usr/bin/maptorium` → `/usr/share/maptorium`; elsewhere the executable's folder.
+fn installed_share(exe_dir: &Path) -> PathBuf {
+    exe_dir
+        .parent()
+        .map(|prefix| prefix.join("share").join("maptorium"))
+        .filter(|share| share.is_dir())
+        .unwrap_or_else(|| exe_dir.to_path_buf())
 }
 
 pub fn default_data_dir() -> PathBuf {

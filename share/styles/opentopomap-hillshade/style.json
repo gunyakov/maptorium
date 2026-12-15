@@ -1,0 +1,16 @@
+{
+  "layers": [
+    {
+      "id": "hillshade",
+      "type": "hillshade",
+      "source": "opentopomaphillshade",
+      "layout": {
+        "visibility": "visible"
+      },
+      "paint": {
+        "hillshade-shadow-color": "#2d3100",
+        "hillshade-method": "igor"
+      }
+    }
+  ]
+}
