@@ -6,10 +6,12 @@
 //!   path or "/" lists the drives.
 //! - POST /fs/create `{ path, name }`: a new folder in `path`.
 //! - POST /fs/rename `{ path, newName }`: renames `path` in its folder.
+//! - POST /fs/mbtiles `{ path, name }`: a new empty MBTiles file in `path`.
 //!
-//! Files are not listed: the dialog picks folders only.
+//! Besides folders only MBTiles files are listed: a map's cache is one or the other.
 
 use super::{answer, data};
+use crate::db::Layout;
 use crate::server::Server;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -21,6 +23,7 @@ use std::sync::Arc;
 const READ_FAILED: &str = "dialog.filesystem_tree.errors.read_folder";
 const CREATE_FAILED: &str = "dialog.filesystem_tree.errors.create_folder";
 const RENAME_FAILED: &str = "dialog.filesystem_tree.errors.rename_folder";
+const MBTILES_FAILED: &str = "dialog.filesystem_tree.errors.create_mbtiles";
 
 pub fn router() -> Router<Arc<Server>> {
     Router::new()
@@ -28,6 +31,7 @@ pub fn router() -> Router<Arc<Server>> {
         .route("/list", post(list))
         .route("/create", post(create))
         .route("/rename", post(rename))
+        .route("/mbtiles", post(mbtiles))
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -45,6 +49,20 @@ impl Folder {
             path,
             kind: "folder",
         }
+    }
+
+    /// A folder, an MBTiles file, or `None` for anything else.
+    fn of(entry: &std::fs::DirEntry) -> Option<Self> {
+        let path = entry.path();
+        let kind = if path.is_dir() {
+            "folder"
+        } else if Layout::of(&path) == Layout::MbTiles {
+            "file"
+        } else {
+            return None;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        Some(Self { name, path, kind })
     }
 }
 
@@ -75,19 +93,16 @@ fn folder_name(raw: &str) -> Option<&str> {
     (one_part && !name.is_empty() && name != "." && name != "..").then_some(name)
 }
 
-/// Folders first by name ignoring case, the way the tree shows them.
+/// Folders, then MBTiles files, each by name ignoring case, the way the tree shows them.
 fn folders_in(dir: &Path) -> std::io::Result<Vec<Folder>> {
     let mut folders: Vec<Folder> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| {
-            Folder::new(
-                entry.file_name().to_string_lossy().into_owned(),
-                entry.path(),
-            )
-        })
+        .filter_map(|entry| Folder::of(&entry))
         .collect();
-    folders.sort_by_cached_key(|folder| (folder.name.to_lowercase(), folder.name.clone()));
+    folders.sort_by_cached_key(|folder| {
+        let files_last = folder.kind != "folder";
+        (files_last, folder.name.to_lowercase(), folder.name.clone())
+    });
     Ok(folders)
 }
 
@@ -176,6 +191,35 @@ async fn rename(Json(body): Json<RenameRequest>) -> Json<Value> {
     }
 }
 
+/// The new file has the MBTiles tables, so other programs open it at once.
+async fn mbtiles(Json(body): Json<CreateRequest>) -> Json<Value> {
+    let (Some(parent), Some(name)) = (absolute(&body.path), folder_name(&body.name)) else {
+        return answer("error", MBTILES_FAILED);
+    };
+    let mut path = parent.join(name);
+    if Layout::of(&path) != Layout::MbTiles {
+        path.set_file_name(format!("{name}.mbtiles"));
+    }
+    let file = path.clone();
+    match tokio::task::spawn_blocking(move || new_mbtiles(&file)).await {
+        Ok(Ok(())) => made(path, "dialog.filesystem_tree.mbtiles.title"),
+        Ok(Err(e)) => {
+            log::warn!("new mbtiles {}: {e}", path.display());
+            answer("error", MBTILES_FAILED)
+        }
+        Err(_) => answer("error", MBTILES_FAILED),
+    }
+}
+
+fn new_mbtiles(file: &Path) -> Result<(), String> {
+    if file.exists() {
+        return Err("already there".into());
+    }
+    let db = rusqlite::Connection::open(file).map_err(|e| e.to_string())?;
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    crate::db::mbtiles::prepare(&db, &name).map_err(|e| e.to_string())
+}
+
 fn made(path: PathBuf, message: &str) -> Json<Value> {
     Json(json!({ "result": "success", "data": { "path": path }, "message": message }))
 }
@@ -209,6 +253,7 @@ mod tests {
         std::fs::create_dir_all(root.join("beta")).unwrap();
         std::fs::create_dir_all(root.join("Alpha")).unwrap();
         std::fs::write(root.join("file.txt"), "x").unwrap();
+        std::fs::write(root.join("Old.MBTiles"), "").unwrap();
         let s = &f.server;
 
         let listed = call_json(s, "POST", "/fs/list", json!({ "path": root })).await;
@@ -218,8 +263,31 @@ mod tests {
             .iter()
             .map(|item| item["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["Alpha", "beta"]);
+        assert_eq!(names, ["Alpha", "beta", "Old.MBTiles"]);
         assert_eq!(listed["data"][0]["type"], "folder");
+        assert_eq!(listed["data"][2]["type"], "file");
+
+        let file = call_json(
+            s,
+            "POST",
+            "/fs/mbtiles",
+            json!({ "path": root, "name": "osm" }),
+        )
+        .await;
+        assert_eq!(file["data"]["path"], json!(root.join("osm.mbtiles")));
+        let tiles = crate::db::TileStorage::new(true, std::time::Duration::ZERO);
+        assert_eq!(
+            tiles.get_tile(1, 0, 0, &root.join("osm.mbtiles"), true),
+            Ok(None)
+        );
+        let twice = call_json(
+            s,
+            "POST",
+            "/fs/mbtiles",
+            json!({ "path": root, "name": "osm.mbtiles" }),
+        )
+        .await;
+        assert_eq!(twice["message"], MBTILES_FAILED);
 
         let made = call_json(
             s,

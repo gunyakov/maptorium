@@ -1,9 +1,13 @@
-//! Tile storage (DB/TileStorage.ts) in the SAS.Planet SQLite layout:
-//! `<storage>/z{z+1}/{x/1024}/{y/1024}/{x/256}.{y/256}.sqlitedb`, one table `t`.
+//! Tile storage (DB/TileStorage.ts). A map's storage is either a folder in
+//! the SAS.Planet SQLite layout,
+//! `<storage>/z{z+1}/{x/1024}/{y/1024}/{x/256}.{y/256}.sqlitedb` with one table
+//! `t`, which keeps a huge cache in many small files; or one `*.mbtiles` file
+//! (see [`super::mbtiles`]), which other map programs open.
 //!
 //! A row with an empty blob marks a tile the source does not have (HTTP 404),
 //! so it is not asked for again. Blocking: call from `spawn_blocking`.
 
+use super::mbtiles;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,6 +41,28 @@ pub struct Tile {
 
 type Db = Arc<Mutex<Connection>>;
 
+/// How a map's storage keeps its tiles; told by the storage path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// A folder of SAS.Planet files.
+    Sas,
+    /// One MBTiles file.
+    MbTiles,
+}
+
+impl Layout {
+    pub fn of(storage: &Path) -> Self {
+        let mbtiles = storage
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mbtiles"));
+        if mbtiles {
+            Layout::MbTiles
+        } else {
+            Layout::Sas
+        }
+    }
+}
+
 struct OpenDb {
     db: Db,
     last_used: Instant,
@@ -68,8 +94,13 @@ impl TileStorage {
 
     /// Folder and file name of the DB file holding the tile.
     pub fn get_db_name(&self, z: u32, x: u32, y: u32, storage: &Path) -> PathBuf {
-        self.get_db_path(z, x, y, storage)
-            .join(format!("{}.{}.sqlitedb", x / 256, y / 256))
+        match Layout::of(storage) {
+            Layout::MbTiles => storage.to_path_buf(),
+            Layout::Sas => {
+                self.get_db_path(z, x, y, storage)
+                    .join(format!("{}.{}.sqlitedb", x / 256, y / 256))
+            }
+        }
     }
 
     /// Opens the DB file holding the tile, creating it with its table when
@@ -93,7 +124,7 @@ impl TileStorage {
         if !create_db && !db_name.exists() {
             return Ok(None);
         }
-        let db = Arc::new(Mutex::new(open_file(&db_name, create_db)?));
+        let db = Arc::new(Mutex::new(open_file(&db_name, create_db, self.read_only)?));
         log::debug!("OPEN -> {}", db_name.display());
         arr_db.insert(
             db_name,
@@ -117,12 +148,16 @@ impl TileStorage {
         let Some(db) = self.get_db(z, x, y, storage, false)? else {
             return Ok(None);
         };
+        let db = db.lock().expect("tile db lock");
+        if Layout::of(storage) == Layout::MbTiles {
+            return mbtiles::get(&db, z, x, y, get_full)
+                .map_err(|e| self.fail(z, x, y, storage, e));
+        }
         let sql = if get_full {
             SELECT_TILE_FULL
         } else {
             SELECT_TILE_INFO
         };
-        let db = db.lock().expect("tile db lock");
         db.query_row(sql, params![x, y], |row| {
             Ok(Tile {
                 s: row.get(0)?,
@@ -152,7 +187,12 @@ impl TileStorage {
         let db = self
             .get_db(z, x, y, storage, true)?
             .expect("created on demand");
-        let db = db.lock().expect("tile db lock");
+        let mut db = db.lock().expect("tile db lock");
+        if Layout::of(storage) == Layout::MbTiles {
+            return mbtiles::insert(&mut db, z, x, y, blob, time())
+                .map(|()| true)
+                .map_err(|e| self.fail(z, x, y, storage, e));
+        }
         let values = params![
             x,
             y,
@@ -180,6 +220,12 @@ impl TileStorage {
         if self.read_only {
             return Ok(true);
         }
+        if Layout::of(storage) == Layout::MbTiles {
+            return match self.get_tile(z, x, y, storage, false)? {
+                Some(_) => self.insert(z, x, y, storage, blob, map_version),
+                None => Ok(false),
+            };
+        }
         let Some(db) = self.get_db(z, x, y, storage, false)? else {
             return Ok(false);
         };
@@ -203,7 +249,8 @@ impl TileStorage {
     }
 }
 
-fn open_file(file: &Path, create: bool) -> Result<Connection, String> {
+/// `read_only`: the storage writes nothing, so neither is the file changed.
+fn open_file(file: &Path, create: bool, read_only: bool) -> Result<Connection, String> {
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
     if create && let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| fail(&e))?;
@@ -215,12 +262,22 @@ fn open_file(file: &Path, create: bool) -> Result<Connection, String> {
     let db = Connection::open_with_flags(file, flags).map_err(|e| fail(&e))?;
     db.busy_timeout(Duration::from_secs(5))
         .map_err(|e| fail(&e))?;
-    if create {
-        db.execute_batch(CREATE_STORAGE_TABLE)
-            .map_err(|e| fail(&e))?;
-        db.execute_batch(CREATE_INDEX).map_err(|e| fail(&e))?;
+    match Layout::of(file) {
+        Layout::MbTiles if read_only => mbtiles::prepare_read_only(&db),
+        Layout::MbTiles => mbtiles::prepare(&db, &stem(file)),
+        Layout::Sas if create => db
+            .execute_batch(CREATE_STORAGE_TABLE)
+            .and_then(|()| db.execute_batch(CREATE_INDEX)),
+        Layout::Sas => Ok(()),
     }
+    .map_err(|e| fail(&e))?;
     Ok(db)
+}
+
+fn stem(file: &Path) -> String {
+    file.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The old server stored a CRC-32 as a positive number; nothing reads it back.
@@ -271,6 +328,43 @@ mod tests {
 
         tiles.insert(3, 5, 6, &root, b"", 0).unwrap();
         assert_eq!(tiles.get_tile(3, 5, 6, &root, true).unwrap().unwrap().s, 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_mbtiles_storage_keeps_every_tile_in_its_one_file() {
+        let root = temp_root();
+        let file = root.join("OSM.MBTiles");
+        let tiles = storage();
+        assert_eq!(tiles.get_tile(3, 5, 6, &file, true).unwrap(), None);
+        assert!(!tiles.update(3, 5, 6, &file, b"x", 0).unwrap());
+
+        assert!(tiles.insert(3, 5, 6, &file, b"one", 0).unwrap());
+        assert!(tiles.insert(12, 2500, 1300, &file, b"far", 0).unwrap());
+        assert!(tiles.update(3, 5, 6, &file, b"two!", 0).unwrap());
+        let tile = tiles.get_tile(3, 5, 6, &file, true).unwrap().unwrap();
+        assert_eq!((tile.s, tile.b), (4, Some(b"two!".to_vec())));
+        assert!(tile.d > 0);
+
+        tiles.insert(3, 5, 6, &file, b"", 0).unwrap();
+        assert_eq!(tiles.get_tile(3, 5, 6, &file, true).unwrap().unwrap().s, 0);
+        let files: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        assert!(file.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_storage_reads_an_mbtiles_file_and_leaves_it_be() {
+        let root = temp_root();
+        let file = root.join("osm.mbtiles");
+        storage().insert(2, 1, 1, &file, b"tile", 0).unwrap();
+        let reader = TileStorage::new(true, Duration::from_secs(30));
+        let tile = reader.get_tile(2, 1, 1, &file, true).unwrap().unwrap();
+        assert_eq!(tile.b, Some(b"tile".to_vec()));
+        assert!(reader.insert(2, 1, 1, &file, b"new", 0).unwrap());
+        let again = reader.get_tile(2, 1, 1, &file, true).unwrap().unwrap();
+        assert_eq!(again.b, Some(b"tile".to_vec()));
         std::fs::remove_dir_all(root).unwrap();
     }
 

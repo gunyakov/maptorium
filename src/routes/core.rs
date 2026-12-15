@@ -2,6 +2,7 @@
 
 use super::auth::Admin;
 use super::{Shared, answer, data};
+use crate::db::Layout;
 use crate::enums::DownloadMode;
 use crate::proxy::{ProxyError, ProxySettings};
 use crate::server::{Server, SetProxyError};
@@ -11,7 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub fn router() -> Router<Arc<Server>> {
@@ -102,7 +103,7 @@ async fn map_storage(State(server): Shared, _: Admin, Json(body): Json<MapStorag
     if body.path.trim().is_empty() {
         return answer("error", "request.core.map_storage.path_missing");
     }
-    if !path.is_dir() {
+    if !storage_place(&path) {
         return answer("error", "request.core.map_storage.path_invalid");
     }
     match server
@@ -115,6 +116,14 @@ async fn map_storage(State(server): Shared, _: Admin, Json(body): Json<MapStorag
             log::warn!("user config: {e}");
             answer("warning", "request.core.map_storage.update_failed")
         }
+    }
+}
+
+/// A folder that is there, or an MBTiles file that is there or can be made.
+fn storage_place(path: &Path) -> bool {
+    match Layout::of(path) {
+        Layout::Sas => path.is_dir(),
+        Layout::MbTiles => !path.is_dir() && path.parent().is_some_and(Path::is_dir),
     }
 }
 
@@ -224,6 +233,17 @@ mod tests {
         assert_eq!(answer["result"], "success");
         let layer = f.server.maps().get_map_handler("maptorium_layer").unwrap();
         assert_eq!(layer.get_path(), f.dir);
+
+        let file = f.dir.join("osm.mbtiles");
+        let new_file = json!({ "mapID": "osm", "path": file });
+        let answer = call_json(&f.server, "POST", "/core/map-storage", new_file).await;
+        assert_eq!(answer["result"], "success");
+        let osm = f.server.maps().get_map_handler("osm").unwrap();
+        assert!(osm.save(1, 0, 0, b"tile".to_vec()).await);
+        assert!(file.is_file());
+        let no_folder = json!({ "mapID": "osm", "path": f.dir.join("nope/osm.mbtiles") });
+        let answer = call_json(&f.server, "POST", "/core/map-storage", no_folder).await;
+        assert_eq!(answer["result"], "error");
     }
 
     #[tokio::test]

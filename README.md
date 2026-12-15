@@ -1,7 +1,8 @@
 # Maptorium
 
 Offline map tile server. Sits in the tray, serves the web UI to any browser,
-caches tiles in the SAS.Planet SQLite layout (old Maptorium caches work as is).
+caches tiles in the SAS.Planet SQLite layout (old Maptorium caches work as is)
+or in MBTiles files.
 Rust rewrite of `maptorium-server`, without Electron and Node.
 
 ## Files
@@ -106,6 +107,25 @@ tiles only* skips a tile when one of its source tiles is missing. Tiles are writ
 the map's format (JPEG on white for JPEG maps, PNG or WebP otherwise). Image maps only.
 Generate jobs share the queue and the job manager with download jobs.
 
+## Tile cache: folder or MBTiles
+
+Each map keeps its tiles in one of two ways, told by the storage path
+(*Maps → map → settings*, or `storage` in the map script):
+
+- **a folder**: the SAS.Planet layout, `z{z+1}/{x/1024}/{y/1024}/{x/256}.{y/256}.sqlitedb`.
+  A huge cache is split into many small SQLite files, none of them large;
+- **a `*.mbtiles` file**: the whole cache in one file that QGIS, tileserver-gl,
+  OsmAnd, Locus and other programs open. The picker lists `.mbtiles` files beside
+  folders and makes a new empty one (the second button). A file made elsewhere can be
+  picked too: the server reads it, and writes to it unless `db.ReadOnly` is set.
+
+Both are read and written alike by tile requests, download and generate jobs, contour
+lines and the cached-map view. In an MBTiles file rows count from the bottom, as the
+format says; `metadata` gets `name`, `format` (from the first tile), `minzoom` and
+`maxzoom`. Save dates and "the source has no tile here" marks go to an extra table
+`maptorium_tiles`, which other programs ignore. Tiles are stored as the source sends
+them, so vector tiles are gzipped only when the map's `encoding` says so.
+
 ## Cached-map view
 
 Right-click a polygon → *Cached map*: cells over the map show which tiles of the chosen
@@ -190,7 +210,8 @@ Mirrors the Node server, file for file:
 | — (new) | `src/users.rs` (`UsersHandler`), `src/routes/auth.rs`, `src/routes/poi.rs` |
 | `helpers/cachedMaps.ts`, `routes/map.ts` | `src/cached_map.rs` (`CachedMaps`), `src/routes/map.rs` |
 | `src/jobmanager.ts`, `src/downloader.ts`, `src/generator.ts`, `helpers/tilesList.ts`, `routes/job.ts` | `src/job_manager.rs` (`JobManager`), `src/downloader.rs` (`Downloader`), `src/generator.rs` (`Generator`), `src/tiles_list.rs`, `src/routes/job.rs` |
-| `routes/fs.ts` | `src/routes/fs.rs` (folders only) |
+| `routes/fs.ts` | `src/routes/fs.rs` (folders and MBTiles files) |
+| — (new) | `src/db/mbtiles.rs` (MBTiles cache) |
 | `src/userStyles.ts`, `routes/userStyles.ts` | `src/user_styles.rs`, `src/routes/user_styles.rs` |
 | `gps/gps.ts`, `gps/gps_core.ts`, `gps/gps_tcp.ts`, `routes/gps.ts` | `src/gps/mod.rs`, `src/gps/gps_core.rs`, `src/gps/gps_tcp.rs`, `src/routes/gps.rs` |
 
@@ -201,6 +222,7 @@ GPS over TCP from maptorium-gps-gate (`/gps/*`, route recording in `app.db`), sa
 users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download and generate jobs (`/job/*`), cached-map view (`/map/cached/poi`), folder picker (`/fs/*`).
 Map styles and fonts are files installed beside the program (see Installed files).
 Contour lines are drawn from DEM tiles (`contour` in a map script).
+A map's cache is a SAS.Planet folder or an MBTiles file.
 To do: deb, rpm and Windows packages.
 
 GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
