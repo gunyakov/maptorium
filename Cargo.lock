@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "maptorium"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1726,6 +1726,7 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tray-icon",
+ "webpki-root-certs",
  "windows-sys 0.101.0",
  "winresource",
 ]

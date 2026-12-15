@@ -136,13 +136,27 @@ impl Client {
         proxy: Option<Proxy>,
         tor: Option<Arc<Tor>>,
     ) -> Result<Self, String> {
-        let mut builder = reqwest::Client::builder()
-            .user_agent(user_agent)
-            .timeout(Duration::from_millis(timeout));
-        if let Some(proxy) = &proxy {
-            builder = builder.proxy(proxy.reqwest());
-        }
-        let client = builder.build().map_err(|e| e.to_string())?;
+        let builder = || {
+            let builder = reqwest::Client::builder()
+                .user_agent(user_agent)
+                .timeout(Duration::from_millis(timeout));
+            match &proxy {
+                Some(proxy) => builder.proxy(proxy.reqwest()),
+                None => builder,
+            }
+        };
+        // The system's CA certificates first; a system without any (no
+        // ca-certificates package) gets Mozilla's list built into the program.
+        let client = match builder().build() {
+            Ok(client) => client,
+            Err(system) => {
+                log::warn!("no system CA certificates ({system}); using the built-in list");
+                builder()
+                    .tls_certs_only(mozilla_roots())
+                    .build()
+                    .map_err(|e| e.to_string())?
+            }
+        };
         Ok(Self {
             client,
             user_agent: user_agent.into(),
@@ -153,12 +167,47 @@ impl Client {
     }
 }
 
+fn mozilla_roots() -> Vec<reqwest::Certificate> {
+    webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .filter_map(|der| reqwest::Certificate::from_der(der).ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::proxy::tests::settings;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn a_client_is_made() {
+        assert!(HttpEngine::new(&ServerConfig::default()).is_ok());
+    }
+
+    /// A system without CA certificates (no ca-certificates package, as in
+    /// an rpm build root) still gets a client: [`a_client_is_made`] runs in
+    /// a child process that sees no certificates.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_client_is_made_without_system_certificates() {
+        let empty = std::env::temp_dir().join(format!("maptorium-no-certs-{}", fastrand::u64(..)));
+        std::fs::create_dir_all(&empty).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "http_engine::tests::a_client_is_made",
+                "--test-threads=1",
+            ])
+            .env("SSL_CERT_FILE", empty.join("none.pem"))
+            .env("SSL_CERT_DIR", &empty)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&empty).unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(out.contains("1 passed"), "{out}");
+    }
 
     /// An HTTP proxy that answers each request with `status` and hands back
     /// the request lines it got.

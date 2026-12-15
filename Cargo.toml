@@ -1,6 +1,6 @@
 [package]
 name = "maptorium"
-version = "5.0.0"
+version = "5.0.1"
 edition = "2024"
 description = "Offline map tile server: caches tiles in SAS.Planet SQLite storage, maps described in Lua, web UI in the browser"
 license = "GPL-3.0-only"
@@ -26,6 +26,7 @@ sha2 = "0.11.3"
 socketioxide = "0.19.1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "signal", "io-util"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
+webpki-root-certs = "1"
 tower-http = { version = "0.7.1", features = ["fs", "cors"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
