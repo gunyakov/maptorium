@@ -3,10 +3,10 @@
 
 use crate::db::{Tile, TileStorage};
 use crate::http_engine::HttpEngine;
-use crate::maps::lua::{MapInfo, MapUrl};
+use crate::maps::lua::{MapInfo, TileSource};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// `getInfo()`: what the script declares plus the current key and cache folder.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -14,13 +14,17 @@ use std::sync::{Arc, RwLock};
 pub struct MapInfoView {
     #[serde(flatten)]
     pub info: MapInfo,
-    pub api_key: String,
+    /// Only for maps that need a key: the UI asks for one when it is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
     pub storage_path: PathBuf,
 }
 
 pub struct MapHandler {
     info: MapInfo,
-    url: MapUrl,
+    source: TileSource,
+    /// The map with the heights, for a contour map; set once all maps are loaded.
+    dem: OnceLock<Arc<MapHandler>>,
     storage: RwLock<PathBuf>,
     api_key: RwLock<String>,
     tile_storage: Arc<TileStorage>,
@@ -31,7 +35,7 @@ impl MapHandler {
     /// `storage_root`: the cache root; the map's folder name is added to it.
     pub fn new(
         info: MapInfo,
-        url: MapUrl,
+        source: TileSource,
         storage_root: &Path,
         tile_storage: Arc<TileStorage>,
         http: HttpEngine,
@@ -39,7 +43,8 @@ impl MapHandler {
         let storage = storage_root.join(&info.storage);
         Self {
             info,
-            url,
+            source,
+            dem: OnceLock::new(),
             storage: RwLock::new(storage),
             api_key: RwLock::new(String::new()),
             tile_storage,
@@ -54,7 +59,10 @@ impl MapHandler {
     pub fn get_info(&self) -> MapInfoView {
         MapInfoView {
             info: self.info.clone(),
-            api_key: self.api_key.read().expect("api key lock").clone(),
+            api_key: self
+                .info
+                .needs_key
+                .then(|| self.api_key.read().expect("api key lock").clone()),
             storage_path: self.get_path(),
         }
     }
@@ -85,11 +93,26 @@ impl MapHandler {
 
     /// Tile download link.
     pub async fn get_url(&self, z: u32, x: u32, y: u32) -> Result<String, String> {
+        let TileSource::Url(url) = &self.source else {
+            return Err(format!("{}: tiles are drawn here, no url", self.info.id));
+        };
         let key = self.api_key.read().expect("api key lock").clone();
-        self.url
-            .get_url(z, x, y, &key)
+        url.get_url(z, x, y, &key)
             .await
             .map_err(|e| format!("{}: url: {e}", self.info.id))
+    }
+
+    /// The DEM map id a contour map draws from.
+    pub fn dem_id(&self) -> Option<&str> {
+        match &self.source {
+            TileSource::Contour(spec) => Some(&spec.dem),
+            TileSource::Url(_) => None,
+        }
+    }
+
+    /// Gives a contour map its DEM map.
+    pub fn set_dem(&self, dem: Arc<MapHandler>) {
+        let _ = self.dem.set(dem);
     }
 
     /// Downloads the tile and saves it. A 404 is saved as "no tile here".
@@ -106,6 +129,21 @@ impl MapHandler {
     /// Downloads with another HTTP client (a job's own network settings);
     /// `replace`: replace the cached copy.
     pub async fn fetch(
+        &self,
+        http: &HttpEngine,
+        z: u32,
+        x: u32,
+        y: u32,
+        replace: bool,
+    ) -> (u16, Vec<u8>) {
+        match &self.source {
+            TileSource::Contour(spec) => self.draw(spec, http, z, x, y, replace).await,
+            TileSource::Url(_) => self.download_url(http, z, x, y, replace).await,
+        }
+    }
+
+    /// [`Self::fetch`] for a map with a tile address; a drawn map answers 0.
+    pub async fn download_url(
         &self,
         http: &HttpEngine,
         z: u32,
@@ -138,6 +176,38 @@ impl MapHandler {
             log::warn!("{}: tile {z}/{x}/{y} not saved", self.info.id);
         }
         (http.code, blob)
+    }
+
+    /// Draws a contour tile and saves it; empty (nothing to draw) answers 404.
+    async fn draw(
+        &self,
+        spec: &crate::contour::ContourSpec,
+        http: &HttpEngine,
+        z: u32,
+        x: u32,
+        y: u32,
+        replace: bool,
+    ) -> (u16, Vec<u8>) {
+        let Some(dem) = self.dem.get() else {
+            log::warn!("{}: no DEM map {:?}", self.info.id, spec.dem);
+            return (0, Vec::new());
+        };
+        let blob = match crate::contour::generate(spec, dem, http, z, x, y).await {
+            Ok(blob) => blob,
+            Err(e) => {
+                log::warn!("{}: tile {z}/{x}/{y}: {e}", self.info.id);
+                return (0, Vec::new());
+            }
+        };
+        let saved = if replace {
+            self.rewrite(z, x, y, blob.clone()).await
+        } else {
+            self.save(z, x, y, blob.clone()).await
+        };
+        if !saved {
+            log::warn!("{}: tile {z}/{x}/{y} not saved", self.info.id);
+        }
+        (if blob.is_empty() { 404 } else { 200 }, blob)
     }
 
     /// The cached tile, with its bytes when `get_full`.

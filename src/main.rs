@@ -6,6 +6,7 @@
 mod app_database;
 mod cached_map;
 mod config;
+mod contour;
 mod db;
 mod downloader;
 mod enums;

@@ -132,6 +132,30 @@ return {
 `cache(name, seconds, fill)` (keeps a value, e.g. a token) and `now()`.
 Scripts get no file or process access. Tray → *Reload maps* applies changes.
 
+A map whose tiles take the user's API key has `{key}` in its `url` (or `apiKey = true`
+beside a `url` function); only such maps get an `apiKey` in `/core/maps`, and the UI asks
+for a key before showing them.
+
+### Contour lines
+
+Instead of `url`, a `contour` table makes the server draw contour lines (vector tiles,
+layer `contours`, with `ele` in metres and `level`) from another map's elevation tiles:
+
+```lua
+contour = {
+  dem = "opentopomaphillshade",  -- the map with the heights
+  encoding = "terrarium",        -- or "mapbox" (Terrain-RGB)
+  maxzoom = 15,                  -- the DEM's finest zoom; finer tiles stretch it
+  levels = { [10] = { 50, 1000 }, [12] = { 10, 100 } },  -- from a zoom on: metres between thin, then thick lines
+},
+```
+
+Drawn tiles are cached like downloaded ones, and so are the DEM tiles they read, so the
+lines work offline and download jobs can fill an area. Where the DEM has no tile at a
+zoom (mapterhorn stops at 12 over Sofia, for instance), the nearest coarser one, up to
+5 zooms back, is stretched; a missing neighbour tile repeats the edge instead of
+inventing a cliff (the old server read it as 0 m). At most 4 tiles are drawn at a time.
+
 `style = { "bright", "dark" }` names the MapLibre styles of a vector map (the first is
 the default; the UI lets the user switch between them). A name is a folder with a
 `style.json`, looked up in `maps/styles` of the data folder, then in the installed
@@ -158,6 +182,7 @@ Mirrors the Node server, file for file:
 | `maps/index.ts`, `maps/*.ts` | `src/maps/mod.rs`, `src/maps/lua.rs` + `share/maps/*.lua` |
 | `src/http-engine.ts` | `src/http_engine.rs` |
 | `src/tor.ts`, proxy part of `src/http-engine.ts` | `src/proxy.rs` |
+| `maps/opentopo_contour.ts` (maplibre-contour) | `src/contour/` + `share/maps/opentopo_contour.lua` |
 | `routes/tile.ts`, `routes/core.ts` | `src/routes/tile.rs`, `src/routes/core.rs` |
 | `src/io.ts`, `src/statistics.ts`, `src/enum.ts` | `src/io.rs`, `src/statistics.rs`, `src/enums.rs` |
 | `src/appDatabase.ts`, `DB/queries.ts` | `src/app_database.rs`, `src/db/queries.rs` |
@@ -175,7 +200,8 @@ Done: tray, settings, Lua maps, tile cache and download modes, `/core/*`, Socket
 GPS over TCP from maptorium-gps-gate (`/gps/*`, route recording in `app.db`), saved user styles (`/userStyles`),
 users with logins and a POI set per user (`/auth/*`, `/poi`), admin-only settings, download and generate jobs (`/job/*`), cached-map view (`/map/cached/poi`), folder picker (`/fs/*`).
 Map styles and fonts are files installed beside the program (see Installed files).
-To do: contour lines; deb, rpm and Windows packages.
+Contour lines are drawn from DEM tiles (`contour` in a map script).
+To do: deb, rpm and Windows packages.
 
 GPS: the server reads NMEA over TCP only (default `127.0.0.1:2947`, the gate's output).
 Serial ports and other sources belong to maptorium-gps-gate.

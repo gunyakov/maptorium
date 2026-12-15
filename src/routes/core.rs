@@ -195,7 +195,7 @@ mod tests {
         let answer = call_json(&f.server, "POST", "/core/default", body).await;
         assert_eq!(answer["result"], "success");
         let layer = f.server.maps().get_map_handler("mapbox_layer").unwrap();
-        assert_eq!(layer.get_info().api_key, "secret");
+        assert_eq!(layer.get_info().api_key.as_deref(), Some("secret"));
         let reopened = UserConfigStore::open(f.server.paths.user_config(), &[]).unwrap();
         let reopened = reopened.user_config();
         assert_eq!(reopened.api_keys["mapbox_layer"], "secret");

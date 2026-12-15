@@ -5,7 +5,11 @@
 //! `{key}` (the map's API key), or a function `url(z, x, y, key)`. Functions
 //! may call `http.get(url, headers)`, `cache(name, seconds, fill)`, `now()`
 //! and `log(text)`; scripts cannot touch files or start programs.
+//!
+//! Instead of `url`, a `contour` table makes a map of contour lines drawn
+//! from another map's elevation tiles (see contour/mod.rs).
 
+use crate::contour::{ContourSpec, DemEncoding};
 use crate::http_engine::HttpEngine;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 use serde::Serialize;
@@ -70,6 +74,16 @@ pub struct MapInfo {
     /// Cache folder name under the storage root.
     #[serde(skip)]
     pub storage: String,
+    /// The tile address takes the user's API key: `{key}` in a template, or
+    /// `apiKey = true` beside a `url` function.
+    #[serde(skip)]
+    pub needs_key: bool,
+}
+
+/// Where a map's tiles come from.
+pub enum TileSource {
+    Url(MapUrl),
+    Contour(ContourSpec),
 }
 
 /// How a map builds the address of a tile.
@@ -125,7 +139,7 @@ fn fill_template(
 }
 
 /// Runs a map script and reads what it declares.
-pub fn load_script(file: &Path, http: &HttpEngine) -> Result<(MapInfo, MapUrl), String> {
+pub fn load_script(file: &Path, http: &HttpEngine) -> Result<(MapInfo, TileSource), String> {
     let source = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let lua = sandbox(http, &name).map_err(|e| e.to_string())?;
@@ -134,8 +148,24 @@ pub fn load_script(file: &Path, http: &HttpEngine) -> Result<(MapInfo, MapUrl), 
         .set_name(format!("@{name}"))
         .eval()
         .map_err(|e| e.to_string())?;
-    let info = parse_info(&table).map_err(|e| e.to_string())?;
-    let url = match table.get::<Value>("url").map_err(|e| e.to_string())? {
+    let mut info = parse_info(&table).map_err(|e| e.to_string())?;
+    let contour: Option<Table> = table.get("contour").map_err(|e| e.to_string())?;
+    let url: Value = table.get("url").map_err(|e| e.to_string())?;
+    if let Some(contour) = contour {
+        if !url.is_nil() {
+            return Err("give either `url` or `contour`, not both".into());
+        }
+        let spec = parse_contour(&contour).map_err(|e| format!("contour: {e}"))?;
+        return Ok((info, TileSource::Contour(spec)));
+    }
+    info.needs_key = match &url {
+        Value::String(template) => template.to_string_lossy().contains("{key}"),
+        _ => table
+            .get::<Option<bool>>("apiKey")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false),
+    };
+    let url = match url {
         Value::String(template) => MapUrl::Template {
             template: template.to_string_lossy(),
             subdomains: table
@@ -150,7 +180,42 @@ pub fn load_script(file: &Path, http: &HttpEngine) -> Result<(MapInfo, MapUrl), 
         },
         _ => return Err("url must be a string or a function".into()),
     };
-    Ok((info, url))
+    Ok((info, TileSource::Url(url)))
+}
+
+/// `{ dem = "map id", encoding = "terrarium", maxzoom = 15,
+///    levels = { [10] = { 50, 1000 }, [12] = { 10, 100 } } }`
+fn parse_contour(table: &Table) -> Result<ContourSpec, String> {
+    let get = |key: &str| table.get::<Value>(key).map_err(|e| e.to_string());
+    let dem = match get("dem")? {
+        Value::String(id) if !id.to_string_lossy().trim().is_empty() => id.to_string_lossy(),
+        _ => return Err("`dem` must name the map with the heights".into()),
+    };
+    let encoding = match get("encoding")? {
+        Value::Nil => DemEncoding::Terrarium,
+        Value::String(text) => DemEncoding::parse(&text.to_string_lossy())
+            .ok_or("`encoding` must be terrarium or mapbox")?,
+        _ => return Err("`encoding` must be terrarium or mapbox".into()),
+    };
+    let maxzoom = match get("maxzoom")? {
+        Value::Integer(z) if (0..=24).contains(&z) => z as u32,
+        _ => return Err("`maxzoom` must be a zoom from 0 to 24".into()),
+    };
+    let levels: BTreeMap<u32, Vec<f64>> = table
+        .get::<Option<_>>("levels")
+        .map_err(|_| "`levels` must map zooms to lists of metres")?
+        .unwrap_or_default();
+    let sound =
+        |list: &Vec<f64>| !list.is_empty() && list.iter().all(|m| m.is_finite() && *m > 0.0);
+    if levels.is_empty() || !levels.values().all(sound) {
+        return Err("`levels` must map zooms to lists of metres above 0".into());
+    }
+    Ok(ContourSpec {
+        dem,
+        encoding,
+        maxzoom,
+        levels,
+    })
 }
 
 /// A Lua state with strings, tables and maths only, plus `http.get`, `now` and `log`.
@@ -233,6 +298,7 @@ fn parse_info(table: &Table) -> mlua::Result<MapInfo> {
         storage: table
             .get::<Option<String>>("storage")?
             .unwrap_or_else(|| id.clone()),
+        needs_key: false,
         id,
     })
 }

@@ -9,7 +9,7 @@ use crate::config::{UserConfig, UserConfigStore};
 use crate::db::TileStorage;
 use crate::http_engine::HttpEngine;
 use crate::map::{MapHandler, MapInfoView};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -51,8 +51,37 @@ impl Maps {
                 Err(e) => log::warn!("{}: {e}", file.display()),
             }
         }
+        maps.bind_dem_maps();
         log::info!("{} maps from {script_dirs:?}", maps.arr_maps.len());
         maps
+    }
+
+    /// Gives each contour map its DEM map; one whose DEM map is missing or
+    /// drawn itself is dropped with a warning.
+    fn bind_dem_maps(&mut self) {
+        let by_id: HashMap<String, Arc<MapHandler>> = self
+            .arr_maps
+            .iter()
+            .map(|map| (map.info().id.clone(), map.clone()))
+            .collect();
+        self.arr_maps.retain(|map| {
+            let Some(dem_id) = map.dem_id() else {
+                return true;
+            };
+            match by_id.get(dem_id) {
+                Some(dem) if dem.dem_id().is_none() => {
+                    map.set_dem(dem.clone());
+                    true
+                }
+                _ => {
+                    log::warn!(
+                        "map {}: DEM map {dem_id:?} not found or not downloaded",
+                        map.info().id
+                    );
+                    false
+                }
+            }
+        });
     }
 
     fn init_map(&mut self, handler: MapHandler) -> Result<(), String> {
@@ -328,6 +357,16 @@ mod tests {
         assert_eq!(info["style"][0], "bright");
         assert!(info["storagePath"].as_str().unwrap().ends_with("mapbox"));
         assert!(info.get("storage").is_none());
+        // A map that takes a key says so with an `apiKey`; others have none,
+        // or the UI would refuse to show them until one is given.
+        assert_eq!(info["apiKey"], "");
+        let osm = serde_json::to_value(maps.get_map_handler("osm").unwrap().get_info()).unwrap();
+        assert!(osm.get("apiKey").is_none());
+        let contour = maps
+            .get_map_handler("opentopomapcontour")
+            .unwrap()
+            .get_info();
+        assert!(contour.api_key.is_none());
     }
 
     #[test]
@@ -371,5 +410,122 @@ mod tests {
                 own.join("d.lua")
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_contour_map_draws_from_its_dem_map_falling_back_to_coarser_tiles() {
+        use crate::contour::tests_support::{decode_heights, hill_png};
+        use axum::extract::Path as UrlPath;
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // A DEM server with one tile, 12/2313/1509 (Sofia), holding a hill.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        let dem_server = axum::Router::new().route(
+            "/{z}/{x}/{y}",
+            get(async move |UrlPath((z, x, y)): UrlPath<(u32, u32, u32)>| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                if (z, x, y) == (12, 2313, 1509) {
+                    (StatusCode::OK, hill_png())
+                } else {
+                    (StatusCode::NOT_FOUND, Vec::new())
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, dem_server).await });
+
+        let dem = format!(
+            r#"return {{ id = "dem", type = "layer", name = "DEM", content = "image/png",
+                format = "dem", url = "http://{address}/{{z}}/{{x}}/{{y}}" }}"#
+        );
+        let contour = r#"return { id = "lines", type = "layer", name = "Lines",
+            content = "application/x-protobuf", format = "vector",
+            contour = { dem = "dem", maxzoom = 15, levels = { [10] = { 50, 200 } } } }"#;
+        let orphan = r#"return { id = "orphan", type = "layer", name = "O",
+            content = "application/x-protobuf", format = "vector",
+            contour = { dem = "nosuch", maxzoom = 15, levels = { [10] = { 50 } } } }"#;
+        let (_f, maps) = fixture(&[
+            ("dem.lua", &dem),
+            ("lines.lua", contour),
+            ("orphan.lua", orphan),
+        ]);
+        assert!(maps.get_map_handler("orphan").is_none());
+        let lines = maps.get_map_handler("lines").unwrap();
+
+        // Zoom 13 over Sofia: the DEM has no 13 here, so 12 is stretched.
+        let (code, tile) = lines.download(13, 4626, 3019).await;
+        assert_eq!(code, 200);
+        let heights = decode_heights(&tile);
+        assert!(
+            !heights.is_empty() && heights.iter().all(|h| h % 50 == 0),
+            "{heights:?}"
+        );
+        // The tile and the DEM tiles it read are cached: a second look asks nobody.
+        let before = asked.load(Ordering::Relaxed);
+        assert!(lines.check_tile(13, 4626, 3019, false).await.is_some());
+        assert_eq!(lines.download(13, 4626, 3019).await.0, 200);
+        assert_eq!(asked.load(Ordering::Relaxed), before);
+        // Below the first zoom with levels: nothing to draw.
+        assert_eq!(lines.download(9, 289, 188).await.0, 404);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_contour_table_keeps_the_map_out() {
+        let head = r#"return { type = "layer", name = "L", content = "application/x-protobuf",
+            format = "vector", "#;
+        let script = |id: &str, rest: &str| format!("{head} id = \"{id}\", {rest} }}");
+        let files = [
+            (
+                "dem.lua",
+                script("dem", r#"format = "dem", url = "http://x/{z}/{x}/{y}""#),
+            ),
+            (
+                "both.lua",
+                script(
+                    "both",
+                    r#"url = "http://x", contour = { dem = "dem", maxzoom = 15, levels = { [10] = { 50 } } }"#,
+                ),
+            ),
+            (
+                "zoom.lua",
+                script(
+                    "zoom",
+                    r#"contour = { dem = "dem", maxzoom = 30, levels = { [10] = { 50 } } }"#,
+                ),
+            ),
+            (
+                "levels.lua",
+                script(
+                    "levels",
+                    r#"contour = { dem = "dem", maxzoom = 15, levels = { [10] = { 0 } } }"#,
+                ),
+            ),
+            (
+                "encoding.lua",
+                script(
+                    "encoding",
+                    r#"contour = { dem = "dem", encoding = "x", maxzoom = 15, levels = { [10] = { 50 } } }"#,
+                ),
+            ),
+            (
+                "good.lua",
+                script(
+                    "good",
+                    r#"contour = { dem = "dem", encoding = "mapbox", maxzoom = 15, levels = { [10] = { 50 } } }"#,
+                ),
+            ),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
+        let (_f, maps) = fixture(&files);
+        let ids: Vec<String> = maps
+            .get_maps_info()
+            .iter()
+            .map(|m| m.info.id.clone())
+            .collect();
+        assert_eq!(ids, ["dem", "good"]);
     }
 }
