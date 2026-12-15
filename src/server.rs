@@ -112,7 +112,7 @@ impl Server {
     /// Reads the maps folder again; requests in progress finish with the old maps.
     pub fn reload_maps(&self) {
         let maps = Maps::load(
-            &self.paths.maps,
+            &self.paths.script_dirs(),
             &self.paths.style_dirs(),
             &self.paths.storage,
             &self.tile_storage,

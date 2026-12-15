@@ -13,7 +13,7 @@ Data folder: `%APPDATA%\Maptorium` on Windows, `~/.config/Maptorium` on Linux
 |---|---|
 | `server.json` | sections of the old `config.ts`: `service` (host, port, threads per download job), `db` (ReadOnly, OpenTime), `network.request` (userAgent, timeout), `network.proxy` (see Proxy and Tor); plus `paths` (ui, maps, storage, share) |
 | `settings.json` | the web UI's settings (`/core/default`) |
-| `maps/*.lua` | one map per file; written on first start, then yours to edit |
+| `maps/*.lua` | your own maps; a file named like an installed script replaces it, an empty one hides that map |
 | `maps/styles/<name>/` | your own map styles; one with an installed style's name replaces it |
 | `fonts/` | your own label fonts, looked up before the installed ones |
 | `storage/` | tile cache of maps without their own folder |
@@ -27,6 +27,7 @@ folder for the Windows installer (next to the exe; also for a portable copy).
 
 | In `share` | What | From |
 |---|---|---|
+| `maps/*.lua` | the map scripts | `share/maps` in this repo |
 | `styles/<name>/` | map styles: `style.json` and its sprites | `share/styles` in this repo |
 | `fonts/` | label fonts (glyph `.pbf` per font and range) | `share/fonts` in this repo |
 | `public_html/` | the built web UI (default for `paths.ui`) | `maptorium-ui`, `quasar build` |
@@ -138,6 +139,12 @@ the default; the UI lets the user switch between them). A name is a folder with 
 log. The UI reads them at `/json/<name>/style.json` and fonts at `/json/fonts/...`.
 To add a style: put its folder into `maps/styles`, add its name to the script, reload maps.
 
+To change an installed map, copy its script into the data folder's `maps` and edit the
+copy; to drop one, leave an empty file of that name there. Updates bring new and fixed
+installed scripts; your copies stay as they are. Data folders from before 2026-12-15
+hold copies of every script written on first start: delete the ones you did not edit,
+or they keep hiding the installed versions.
+
 ## Code layout
 
 Mirrors the Node server, file for file:
@@ -148,7 +155,7 @@ Mirrors the Node server, file for file:
 | `config/config.ts`, `config/index.ts` | `src/config/config.rs`, `src/config/mod.rs` |
 | `DB/TileStorage.ts` (`TileStorage`) | `src/db/tile_storage.rs` (`TileStorage`) |
 | `src/map.ts` (`MapHandler`) | `src/map.rs` (`MapHandler`) |
-| `maps/index.ts`, `maps/*.ts` | `src/maps/mod.rs`, `src/maps/lua.rs` + `maps/*.lua` |
+| `maps/index.ts`, `maps/*.ts` | `src/maps/mod.rs`, `src/maps/lua.rs` + `share/maps/*.lua` |
 | `src/http-engine.ts` | `src/http_engine.rs` |
 | `src/tor.ts`, proxy part of `src/http-engine.ts` | `src/proxy.rs` |
 | `routes/tile.ts`, `routes/core.ts` | `src/routes/tile.rs`, `src/routes/core.rs` |

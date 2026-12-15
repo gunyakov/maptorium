@@ -79,7 +79,15 @@ fn run() -> Result<(), String> {
     if !paths.ui.join("index.html").exists() {
         log::warn!("no web UI in {}", paths.ui.display());
     }
-    maps::seed(&paths.maps)?;
+    if !paths.share.join("maps").is_dir() {
+        log::warn!(
+            "no installed maps in {}",
+            paths.share.join("maps").display()
+        );
+    }
+    // Where the user's own scripts and styles go.
+    let own_styles = paths.maps.join("styles");
+    std::fs::create_dir_all(&own_styles).map_err(|e| format!("{}: {e}", own_styles.display()))?;
     let user_config =
         UserConfigStore::open(paths.user_config(), std::slice::from_ref(&paths.data))?;
     let server = Arc::new(Server::new(paths, &config, user_config)?);

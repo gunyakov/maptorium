@@ -105,7 +105,7 @@ pub struct Paths {
     pub share: PathBuf,
     /// Built web UI. Default: `public_html` in `share`.
     pub ui: PathBuf,
-    /// Map scripts. Default: `maps` in the data folder.
+    /// The user's own map scripts and styles. Default: `maps` in the data folder.
     pub maps: PathBuf,
     /// Cache root for maps without their own folder. Default: `storage` in the data folder.
     pub storage: PathBuf,
@@ -134,6 +134,11 @@ impl Paths {
                 .unwrap_or_else(|| data.join("storage")),
             share,
         }
+    }
+
+    /// Where map scripts are looked for: the user's maps folder, then the installed `maps`.
+    pub fn script_dirs(&self) -> [PathBuf; 2] {
+        [self.maps.clone(), self.share.join("maps")]
     }
 
     /// Where map styles are looked for, the user's own first:

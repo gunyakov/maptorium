@@ -122,7 +122,6 @@ pub mod testing {
         let paths = Paths::resolve(&dir, &config.paths);
         std::fs::create_dir_all(&paths.ui).unwrap();
         std::fs::write(paths.ui.join("index.html"), "<html>ui</html>").unwrap();
-        crate::maps::seed(&paths.maps).unwrap();
         let user_config = UserConfigStore::open(paths.user_config(), &[]).unwrap();
         let server = Arc::new(Server::new(paths, &config, user_config).unwrap());
         server.reload_maps();

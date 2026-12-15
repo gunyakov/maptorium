@@ -1,5 +1,7 @@
-//! Map registry (maps/index.ts). Maps come from `*.lua` scripts in the maps
-//! folder, one per file, instead of compiled classes.
+//! Map registry (maps/index.ts). Maps come from `*.lua` scripts, one per
+//! file, instead of compiled classes: the installed ones, and the user's own
+//! in the data folder's maps folder, which replace installed ones of the same
+//! file name (an empty file hides one).
 
 pub mod lua;
 
@@ -7,81 +9,9 @@ use crate::config::{UserConfig, UserConfigStore};
 use crate::db::TileStorage;
 use crate::http_engine::HttpEngine;
 use crate::map::{MapHandler, MapInfoView};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-/// Shipped scripts, written to the maps folder when it does not exist yet.
-const BUNDLED: &[(&str, &str)] = &[
-    (
-        "arcgis_elevation.lua",
-        include_str!("../../maps/arcgis_elevation.lua"),
-    ),
-    ("arcgis_sat.lua", include_str!("../../maps/arcgis_sat.lua")),
-    (
-        "arcgis_vector.lua",
-        include_str!("../../maps/arcgis_vector.lua"),
-    ),
-    (
-        "garmin_marine.lua",
-        include_str!("../../maps/garmin_marine.lua"),
-    ),
-    ("google.lua", include_str!("../../maps/google.lua")),
-    (
-        "google_hybrid_gb.lua",
-        include_str!("../../maps/google_hybrid_gb.lua"),
-    ),
-    (
-        "google_hybrid_ru.lua",
-        include_str!("../../maps/google_hybrid_ru.lua"),
-    ),
-    (
-        "google_topo.lua",
-        include_str!("../../maps/google_topo.lua"),
-    ),
-    ("mapbox.lua", include_str!("../../maps/mapbox.lua")),
-    ("mapbox3d.lua", include_str!("../../maps/mapbox3d.lua")),
-    (
-        "mapbox_hillshade.lua",
-        include_str!("../../maps/mapbox_hillshade.lua"),
-    ),
-    (
-        "mapbox_layer.lua",
-        include_str!("../../maps/mapbox_layer.lua"),
-    ),
-    (
-        "mapbox_terrain.lua",
-        include_str!("../../maps/mapbox_terrain.lua"),
-    ),
-    ("maptorium.lua", include_str!("../../maps/maptorium.lua")),
-    (
-        "maptorium_layer.lua",
-        include_str!("../../maps/maptorium_layer.lua"),
-    ),
-    ("navionics.lua", include_str!("../../maps/navionics.lua")),
-    (
-        "opentopo_colorrelief.lua",
-        include_str!("../../maps/opentopo_colorrelief.lua"),
-    ),
-    (
-        "opentopo_hillshade.lua",
-        include_str!("../../maps/opentopo_hillshade.lua"),
-    ),
-    (
-        "opentopo_raster.lua",
-        include_str!("../../maps/opentopo_raster.lua"),
-    ),
-    (
-        "opentopo_vector.lua",
-        include_str!("../../maps/opentopo_vector.lua"),
-    ),
-    ("osm.lua", include_str!("../../maps/osm.lua")),
-    ("osm_marine.lua", include_str!("../../maps/osm_marine.lua")),
-    ("yandex.lua", include_str!("../../maps/yandex.lua")),
-    (
-        "yandex_hybrid.lua",
-        include_str!("../../maps/yandex_hybrid.lua"),
-    ),
-];
 
 /// All maps, in script file name order.
 #[derive(Default)]
@@ -92,17 +22,18 @@ pub struct Maps {
 impl Maps {
     /// Loads every script. A broken script is logged and skipped, so one
     /// mistake does not take the other maps down.
-    /// `style_dirs`: where the styles the scripts name are looked for; a
-    /// name found in none of them is dropped, so the UI offers only styles it can draw.
+    /// `script_dirs` and `style_dirs`: the user's folder first, then the
+    /// installed one. A style name found in no style folder is dropped, so the
+    /// UI offers only styles it can draw.
     pub fn load(
-        dir: &Path,
+        script_dirs: &[PathBuf],
         style_dirs: &[PathBuf],
         storage_root: &Path,
         tile_storage: &Arc<TileStorage>,
         http: &HttpEngine,
     ) -> Self {
         let mut maps = Self::default();
-        for file in scripts_in(dir) {
+        for file in scripts_in(script_dirs) {
             match lua::load_script(&file, http) {
                 Ok((mut info, url)) => {
                     info.style = known_styles(&info.id, info.style, style_dirs);
@@ -120,7 +51,7 @@ impl Maps {
                 Err(e) => log::warn!("{}: {e}", file.display()),
             }
         }
-        log::info!("{} maps from {}", maps.arr_maps.len(), dir.display());
+        log::info!("{} maps from {script_dirs:?}", maps.arr_maps.len());
         maps
     }
 
@@ -210,20 +141,6 @@ impl Maps {
     }
 }
 
-/// Writes the shipped scripts on first start. Later the folder is the user's:
-/// deleted or edited scripts stay that way.
-pub fn seed(dir: &Path) -> Result<(), String> {
-    if dir.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for (name, source) in BUNDLED {
-        let path = dir.join(name);
-        std::fs::write(&path, source).map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    Ok(())
-}
-
 /// The styles that have a `<name>/style.json` in one of `dirs`, in their order.
 fn known_styles(map_id: &str, names: Vec<String>, dirs: &[PathBuf]) -> Vec<String> {
     names
@@ -243,16 +160,30 @@ fn known_styles(map_id: &str, names: Vec<String>, dirs: &[PathBuf]) -> Vec<Strin
         .collect()
 }
 
-fn scripts_in(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "lua"))
-        .collect();
-    files.sort();
-    files
+/// The scripts to load, by file name: the first folder that has a name wins,
+/// so the user's copy replaces the installed one; an empty one hides it.
+fn scripts_in(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut chosen: BTreeMap<std::ffi::OsString, PathBuf> = BTreeMap::new();
+    for dir in dirs {
+        let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        for path in files.map(|entry| entry.path()) {
+            if path.extension().is_some_and(|ext| ext == "lua")
+                && let Some(name) = path.file_name()
+            {
+                chosen.entry(name.to_owned()).or_insert(path);
+            }
+        }
+    }
+    chosen
+        .into_values()
+        .filter(|path| {
+            let hidden = std::fs::read_to_string(path).is_ok_and(|text| text.trim().is_empty());
+            if hidden {
+                log::info!("{}: empty, the map is hidden", path.display());
+            }
+            !hidden
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -274,20 +205,21 @@ mod tests {
     fn fixture(files: &[(&str, &str)]) -> (Fixture, Maps) {
         let dir = std::env::temp_dir().join(format!("maptorium-maps-{}", fastrand::u64(..)));
         let scripts = dir.join("maps");
+        std::fs::create_dir_all(&scripts).unwrap();
+        for (name, source) in files {
+            std::fs::write(scripts.join(name), source).unwrap();
+        }
+        let share = Path::new(env!("CARGO_MANIFEST_DIR")).join("share");
+        // Without files of its own a test gets the installed maps.
+        let mut script_dirs = vec![scripts.clone()];
         if files.is_empty() {
-            seed(&scripts).unwrap();
-        } else {
-            std::fs::create_dir_all(&scripts).unwrap();
-            for (name, source) in files {
-                std::fs::write(scripts.join(name), source).unwrap();
-            }
+            script_dirs.push(share.join("maps"));
         }
         let tiles = Arc::new(TileStorage::new(false, Duration::from_secs(30)));
         let http = HttpEngine::new(&ServerConfig::default()).unwrap();
-        let installed = Path::new(env!("CARGO_MANIFEST_DIR")).join("share/styles");
         let maps = Maps::load(
-            &scripts,
-            &[scripts.join("styles"), installed],
+            &script_dirs,
+            &[scripts.join("styles"), share.join("styles")],
             &dir.join("storage"),
             &tiles,
             &http,
@@ -298,7 +230,10 @@ mod tests {
     #[tokio::test]
     async fn every_bundled_script_loads() {
         let (_f, maps) = fixture(&[]);
-        assert_eq!(maps.get_maps_info().len(), BUNDLED.len());
+        let installed = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("share/maps"))
+            .unwrap()
+            .count();
+        assert_eq!(maps.get_maps_info().len(), installed);
         // Every style a shipped script names is installed.
         let style_of = |id: &str| maps.get_map_handler(id).unwrap().info().style.clone();
         assert_eq!(style_of("maptorium").len(), 9);
@@ -412,6 +347,29 @@ mod tests {
         assert_eq!(
             known_styles("m", names, &[own, installed]),
             ["bright", "mine"]
+        );
+    }
+
+    #[test]
+    fn the_users_script_replaces_or_hides_the_installed_one() {
+        let dir = std::env::temp_dir().join(format!("maptorium-scripts-{}", fastrand::u64(..)));
+        let _cleanup = Fixture { dir: dir.clone() };
+        let (own, installed) = (dir.join("own"), dir.join("installed"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&installed).unwrap();
+        for name in ["a.lua", "b.lua", "c.lua", "notes.txt"] {
+            std::fs::write(installed.join(name), "return {}").unwrap();
+        }
+        std::fs::write(own.join("a.lua"), "return { mine = true }").unwrap();
+        std::fs::write(own.join("b.lua"), " \n").unwrap();
+        std::fs::write(own.join("d.lua"), "return {}").unwrap();
+        assert_eq!(
+            scripts_in(&[own.clone(), installed.clone()]),
+            [
+                own.join("a.lua"),
+                installed.join("c.lua"),
+                own.join("d.lua")
+            ]
         );
     }
 }
