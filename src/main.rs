@@ -1,4 +1,4 @@
-// Release builds on Windows run without a console window; the server lives in the tray.
+// Release builds on Windows run without a console window: a splash, then the tray.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 //! Maptorium: offline map tile server with a web UI, sitting in the tray.
@@ -17,10 +17,13 @@ mod io;
 mod job_manager;
 mod map;
 mod maps;
+mod platform;
 mod poi;
 mod proxy;
 mod routes;
 mod server;
+#[cfg(any(target_os = "linux", windows))]
+mod splash;
 mod statistics;
 mod tiles_list;
 #[cfg(any(target_os = "linux", windows))]
@@ -30,52 +33,98 @@ mod users;
 
 use crate::config::{Paths, UserConfigStore};
 use crate::server::Server;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 
-const USAGE: &str = "usage: maptorium [--data DIR] [--no-tray]";
+const USAGE: &str = "usage: maptorium [--data DIR] [--headless]
+
+  --data DIR   the data folder; by default %APPDATA%\\Maptorium on Windows,
+               ~/.config/Maptorium on Linux
+  --headless   no splash and no tray icon, the log in the console: a server for a
+               machine without a screen. On Linux it is also the way without
+               DISPLAY and WAYLAND_DISPLAY. Ctrl+C or SIGTERM stops it.
+  --help       this text";
+
+enum Command {
+    Help,
+    Serve(Args),
+}
 
 struct Args {
     data_dir: PathBuf,
-    tray: bool,
+    headless: bool,
 }
 
-fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut parsed = Args {
         data_dir: config::default_data_dir(),
-        tray: true,
+        headless: false,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data" => parsed.data_dir = args.next().ok_or(USAGE)?.into(),
-            "--no-tray" => parsed.tray = false,
+            // --no-tray is the older name.
+            "--headless" | "--no-tray" => parsed.headless = true,
+            "--help" | "-h" => return Ok(Command::Help),
             _ => return Err(USAGE.into()),
         }
     }
-    Ok(parsed)
+    Ok(Command::Serve(parsed))
+}
+
+/// A server reached over ssh has no screen for a splash or a tray icon.
+fn has_screen(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    !cfg!(target_os = "linux")
+        || ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .any(|name| var(name).is_some_and(|value| !value.is_empty()))
 }
 
 fn main() -> ExitCode {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(Command::Serve(args)) => args,
+        Ok(Command::Help) => {
+            platform::attach_console();
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(usage) => {
+            platform::attach_console();
+            eprintln!("{usage}");
+            return ExitCode::from(2);
+        }
+    };
+    let headless = args.headless || !has_screen(|name| std::env::var_os(name));
+    if headless {
+        platform::attach_console();
+    }
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,zbus=warn,tracing=warn"),
     )
     .init();
-    match run() {
+    if headless && !args.headless {
+        log::info!("no screen: running headless");
+    }
+    match run(&args.data_dir, headless) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log::error!("{e}");
+            if !headless {
+                platform::tell_failure(&e);
+            }
             ExitCode::FAILURE
         }
     }
 }
 
-fn run() -> Result<(), String> {
-    let args = parse_args(std::env::args().skip(1))?;
-    let config = config::load_or_create(&Paths::server_config(&args.data_dir))?;
-    let paths = Paths::resolve(&args.data_dir, &config.paths);
+fn run(data_dir: &Path, headless: bool) -> Result<(), String> {
+    // Seen until the server listens, or until a failure ends the start.
+    let splash = if headless { None } else { splash::show() };
+    let config = config::load_or_create(&Paths::server_config(data_dir))?;
+    let paths = Paths::resolve(data_dir, &config.paths);
     log::info!("data folder: {}", paths.data.display());
     if !paths.ui.join("index.html").exists() {
         log::warn!("no web UI in {}", paths.ui.display());
@@ -98,8 +147,10 @@ fn run() -> Result<(), String> {
     runtime.block_on(async { server.prepare() });
     let shutdown = CancellationToken::new();
     let bind = config.service.bind();
-    let serving = runtime.spawn(serve(bind, server.clone(), shutdown.clone()));
-    if args.tray {
+    let listener = runtime.block_on(server::listen(bind))?;
+    drop(splash);
+    let serving = runtime.spawn(serve(listener, server.clone(), shutdown.clone()));
+    if !headless {
         show_tray(&runtime, &server, bind, shutdown.clone());
     }
     runtime.block_on(serving).map_err(|e| e.to_string())?
@@ -126,11 +177,18 @@ fn show_tray(
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
+mod splash {
+    pub fn show() -> Option<()> {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn show_tray(_: &Runtime, _: &Arc<Server>, _: std::net::SocketAddr, _: CancellationToken) {}
 
 /// Serves until shutdown (signal, tray Quit or a listen failure).
 async fn serve(
-    bind: std::net::SocketAddr,
+    listener: tokio::net::TcpListener,
     server: Arc<Server>,
     shutdown: CancellationToken,
 ) -> Result<(), String> {
@@ -139,7 +197,7 @@ async fn serve(
         stop_signal().await;
         on_signal.cancel();
     });
-    let served = server::start(bind, server, shutdown.clone()).await;
+    let served = server::start(listener, server, shutdown.clone()).await;
     shutdown.cancel();
     log::info!("stopped");
     served
@@ -165,20 +223,49 @@ async fn stop_signal() {
 mod tests {
     use super::*;
 
-    fn args(list: &[&str]) -> Result<Args, String> {
+    fn args(list: &[&str]) -> Result<Command, String> {
         parse_args(list.iter().map(|s| s.to_string()))
     }
 
+    fn serve(list: &[&str]) -> Args {
+        match args(list) {
+            Ok(Command::Serve(args)) => args,
+            _ => panic!("{list:?} is not a start"),
+        }
+    }
+
     #[test]
-    fn parses_data_folder_and_no_tray() {
-        let parsed = args(&["--no-tray", "--data", "/tmp/m"]).unwrap();
-        assert!(!parsed.tray);
+    fn parses_data_folder_and_headless() {
+        let parsed = serve(&["--headless", "--data", "/tmp/m"]);
+        assert!(parsed.headless);
         assert_eq!(parsed.data_dir, PathBuf::from("/tmp/m"));
+        assert!(!serve(&[]).headless);
+        assert!(serve(&["--no-tray"]).headless);
+    }
+
+    #[test]
+    fn help_is_asked_for() {
+        assert!(matches!(
+            args(&["--data", "x", "--help"]),
+            Ok(Command::Help)
+        ));
     }
 
     #[test]
     fn rejects_unknown_and_incomplete_arguments() {
         assert!(args(&["--data"]).is_err());
         assert!(args(&["--verbose"]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_has_a_screen_only_with_a_display() {
+        let with = |set: &'static [(&str, &str)]| {
+            has_screen(move |name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.into()))
+        };
+        assert!(!with(&[]));
+        assert!(!with(&[("DISPLAY", "")]));
+        assert!(with(&[("DISPLAY", ":0")]));
+        assert!(with(&[("WAYLAND_DISPLAY", "wayland-0")]));
     }
 }

@@ -123,16 +123,21 @@ impl Server {
     }
 }
 
-/// Serves until `shutdown` is cancelled.
-pub async fn start(
-    bind: SocketAddr,
-    server: Arc<Server>,
-    shutdown: CancellationToken,
-) -> Result<(), String> {
+/// Takes the port; a busy one is an error before anything is shown as started.
+pub async fn listen(bind: SocketAddr) -> Result<tokio::net::TcpListener, String> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|e| format!("cannot listen on {bind}: {e}"))?;
     log::info!("User UI -> http://{}", ui_address(bind));
+    Ok(listener)
+}
+
+/// Serves until `shutdown` is cancelled.
+pub async fn start(
+    listener: tokio::net::TcpListener,
+    server: Arc<Server>,
+    shutdown: CancellationToken,
+) -> Result<(), String> {
     let io = crate::io::layer(server.clone(), shutdown.clone());
     axum::serve(listener, crate::routes::router(server).layer(io))
         .with_graceful_shutdown(async move { shutdown.cancelled().await })

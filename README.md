@@ -1,9 +1,38 @@
 # Maptorium
 
-Offline map tile server. Sits in the tray, serves the web UI to any browser,
+Offline map tile server. Sits in the tray (or runs headless on a server), serves the web UI to any browser,
 caches tiles in the SAS.Planet SQLite layout (old Maptorium caches work as is)
 or in MBTiles files.
 Rust rewrite of `maptorium-server`, without Electron and Node.
+
+## Starting
+
+On a desktop, `maptorium` shows a splash with the logo while it starts; it closes once
+the server listens (or on a click), and the tray icon stays: *Open Maptorium*,
+*Reload maps*, *Quit*. On Windows a failed start is told in a message box.
+
+`maptorium --headless` is for a machine without a screen, such as a VPS reached over ssh:
+no splash, no tray, the log goes to the console, Ctrl+C or SIGTERM stops it. On Linux
+it is chosen by itself when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set. The server listens
+on all addresses, port 9009 (`service` in `server.json`), so the UI is at
+`http://<server>:9009/`.
+`--data DIR` takes another data folder; `--help` lists the options.
+
+As a systemd service, for example `/etc/systemd/system/maptorium.service`:
+
+```ini
+[Unit]
+Description=Maptorium map server
+After=network-online.target
+
+[Service]
+User=maptorium
+ExecStart=/usr/bin/maptorium --headless
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ## Files
 
