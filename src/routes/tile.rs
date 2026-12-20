@@ -2,7 +2,6 @@
 
 use super::Shared;
 use crate::enums::DownloadMode;
-use crate::maps::lua::MapEncoding;
 use crate::server::Server;
 use crate::statistics::Statistics;
 use axum::Router;
@@ -78,7 +77,7 @@ pub async fn tile_request_handler(
         && let Some(tile) = tile_info
     {
         Statistics::add(&stat.skip, 1);
-        return send(tile.b.unwrap_or_default(), &info.content, info.encoding);
+        return send(tile.b.unwrap_or_default(), &info.content);
     }
     let _queued = stat.queued();
     let (code, tile) = match (mode, tile_in_db) {
@@ -90,7 +89,7 @@ pub async fn tile_request_handler(
         200 => {
             Statistics::add(&stat.download, 1);
             Statistics::add(&stat.size, tile.len() as u64);
-            send(tile, &info.content, info.encoding)
+            send(tile, &info.content)
         }
         404 => {
             Statistics::add(&stat.empty, 1);
@@ -104,12 +103,16 @@ pub async fn tile_request_handler(
 }
 
 /// An empty tile is one the source does not have: 404, so the map shows nothing.
-fn send(tile: Vec<u8>, content: &str, encoding: MapEncoding) -> Response {
+/// Packed tiles go out as they are, marked so the browser unpacks them. The
+/// bytes decide, not the map's `encoding`: a source may send the same tiles
+/// packed or not, and older caches hold them either way.
+fn send(tile: Vec<u8>, content: &str) -> Response {
     if tile.is_empty() {
         return not_found();
     }
+    let packed = tile.starts_with(&[0x1f, 0x8b]);
     let mut response = ([(header::CONTENT_TYPE, content.to_string())], tile).into_response();
-    if encoding == MapEncoding::Gzip {
+    if packed {
         response
             .headers_mut()
             .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
@@ -153,6 +156,22 @@ mod tests {
             call(&f.server, "GET", "/tile?map=osm&z=3&x=5&y=6", Value::Null).await;
         assert_eq!((status, bytes), (StatusCode::OK, b"png".to_vec()));
         assert_eq!(f.server.stat.snapshot().skip, 1);
+    }
+
+    #[test]
+    fn only_gzip_bytes_are_sent_as_gzip() {
+        let encoding = |tile: &[u8]| {
+            send(tile.to_vec(), "application/x-protobuf")
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .cloned()
+        };
+        assert_eq!(
+            encoding(b"\x1f\x8b\x08\0tile"),
+            Some(HeaderValue::from_static("gzip"))
+        );
+        // A source or an old cache may hold the same tile unpacked.
+        assert_eq!(encoding(b"\x1a\x02plain pbf"), None);
     }
 
     #[tokio::test]
