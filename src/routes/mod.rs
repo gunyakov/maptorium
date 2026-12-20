@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod core;
+pub mod fonts;
 pub mod fs;
 pub mod gps;
 pub mod job;
@@ -26,8 +27,6 @@ pub fn router(server: Arc<Server>) -> Router {
     let ui = ServeDir::new(&server.paths.ui);
     // Map styles and label fonts at the UI's old /json paths: the user's own
     // first, then the installed ones; other /json files are the UI's.
-    let [own_fonts, installed_fonts] = server.paths.font_dirs();
-    let fonts = ServeDir::new(own_fonts).fallback(ServeDir::new(installed_fonts));
     let [own_styles, installed_styles] = server.paths.style_dirs();
     let styles = ServeDir::new(own_styles).fallback(
         ServeDir::new(installed_styles).fallback(ServeDir::new(server.paths.ui.join("json"))),
@@ -54,7 +53,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .merge(logged_in)
         .nest("/auth", auth::router())
         .nest("/poi", poi::router())
-        .nest_service("/json/fonts", fonts)
+        .nest("/json/fonts", fonts::router())
         .nest_service("/json", styles)
         .fallback_service(ui)
         .with_state(server)

@@ -7,3 +7,9 @@ Feel free to use these fonts in your styles on your servers, but you must keep t
 Bugs should be reported under [Issues](https://github.com/klokantech/klokantech-gl-fonts/issues) in this repository.
 
 TrueType variant of the fonts for use in MapBox Studio or on desktop can be downloaded too: https://github.com/klokantech/klokantech-gl-fonts/releases/download/v1.0.0/ttf.zip
+
+## Roboto variants
+
+Roboto Condensed Regular, Roboto Condensed Bold, Roboto Condensed Light Italic,
+Roboto Italic, Roboto Medium and Roboto Medium Italic are the glyphs of
+[openmaptiles/fonts](https://github.com/openmaptiles/fonts) v2.0 (Roboto: Apache License 2.0).
