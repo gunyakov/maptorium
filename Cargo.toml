@@ -1,6 +1,6 @@
 [package]
 name = "maptorium"
-version = "5.0.1"
+version = "5.0.2"
 edition = "2024"
 description = "Offline map tile server: caches tiles in SAS.Planet SQLite storage, maps described in Lua, web UI in the browser"
 license = "GPL-3.0-only"
